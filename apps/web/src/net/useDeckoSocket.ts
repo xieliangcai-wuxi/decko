@@ -1,0 +1,182 @@
+import type { ClientIntent, DomainEvent, PlayerView } from "@decko/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export type ConnectionStatus = "disconnected" | "connecting" | "connected";
+
+type ServerMessage =
+  | { type: "WELCOME"; playerId: string; roomId: string }
+  | { type: "GAME_VIEW"; view: PlayerView; events: DomainEvent[] }
+  | { type: "ERROR"; code: string; message: string };
+
+export interface EventFeedItem {
+  id: string;
+  text: string;
+  event: DomainEvent;
+}
+
+const STORAGE_KEY = "decko.tabPlayerId";
+
+function getOrCreateTabPlayerId(): string {
+  const existing = window.sessionStorage.getItem(STORAGE_KEY);
+  if (existing && existing.trim().length > 0) {
+    return existing;
+  }
+  const fresh =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `p-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  window.sessionStorage.setItem(STORAGE_KEY, fresh);
+  return fresh;
+}
+
+function resolveWsBaseUrl(): string {
+  const envUrl = import.meta.env.VITE_WS_URL as string | undefined;
+  if (envUrl && envUrl.trim().length > 0) {
+    return envUrl;
+  }
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const host = window.location.hostname || "localhost";
+  return `${protocol}//${host}:8787`;
+}
+
+function formatDomainEvent(ev: DomainEvent, nameById: Map<string, string>): string {
+  const name = (id: string) => nameById.get(id) ?? id.slice(0, 6);
+  switch (ev.type) {
+    case "ROUND_STARTED":
+      return `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵`;
+    case "CARD_DEALT":
+      return `${name(ev.playerId)} 抽取 ${ev.count} 张牌`;
+    case "CARD_BURNED":
+      return `${name(ev.playerId)} 烧毁了 1 张手牌`;
+    case "BET_PLACED":
+      return `${name(ev.playerId)} ${ev.isRaise ? "加注" : "跟注"} ${ev.amount}₵`;
+    case "PLAYER_FOLDED":
+      return `${name(ev.playerId)} 弃牌并免费摸牌`;
+    case "JOKER_TRIGGERED":
+      return `小丑触发 · ${ev.summary}`;
+    case "POT_AWARDED":
+      return `${ev.winnerIds.map(name).join(" / ")} 赢得底池 ${ev.amount}₵`;
+    case "CARD_BOUGHT":
+      return `${name(ev.playerId)} 花费 ${ev.cost}₵ 购入新牌`;
+    case "GAME_ENDED":
+      return "12 轮对局结束 · 终局结算";
+  }
+}
+
+export function useDeckoSocket() {
+  const [playerId] = useState<string>(() => getOrCreateTabPlayerId());
+  const [status, setStatus] = useState<ConnectionStatus>("disconnected");
+  const [view, setView] = useState<PlayerView | null>(null);
+  const [eventFeed, setEventFeed] = useState<EventFeedItem[]>([]);
+  const [lastTriggeredJokerId, setLastTriggeredJokerId] = useState<string | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+
+  const disconnect = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.close();
+      socketRef.current = null;
+    }
+    setStatus("disconnected");
+    setView(null);
+    setEventFeed([]);
+    setLastError(null);
+  }, []);
+
+  const connectAndJoin = useCallback(
+    (roomId: string, displayName: string) => {
+      if (socketRef.current) {
+        socketRef.current.close();
+        socketRef.current = null;
+      }
+      setLastError(null);
+      setStatus("connecting");
+
+      const wsUrl = `${resolveWsBaseUrl()}/?playerId=${encodeURIComponent(playerId)}`;
+      const ws = new WebSocket(wsUrl);
+      socketRef.current = ws;
+
+      ws.addEventListener("open", () => {
+        setStatus("connected");
+        const joinIntent: ClientIntent = {
+          type: "JOIN_ROOM",
+          roomId: roomId.trim(),
+          displayName: displayName.trim(),
+        };
+        ws.send(JSON.stringify(joinIntent));
+      });
+
+      ws.addEventListener("message", (event) => {
+        try {
+          const parsed = JSON.parse(String(event.data)) as ServerMessage;
+          if (parsed.type === "ERROR") {
+            setLastError(parsed.message);
+            return;
+          }
+          if (parsed.type === "GAME_VIEW") {
+            setLastError(null);
+            setView(parsed.view);
+            if (parsed.events.length > 0) {
+              const nameMap = new Map<string, string>();
+              nameMap.set(parsed.view.self.playerId, parsed.view.self.displayName);
+              for (const opp of parsed.view.opponents) {
+                nameMap.set(opp.playerId, opp.displayName);
+              }
+              const newItems: EventFeedItem[] = parsed.events.map((ev, idx) => ({
+                id: `${Date.now()}-${idx}-${ev.type}-${Math.random().toString(36).slice(2, 6)}`,
+                text: formatDomainEvent(ev, nameMap),
+                event: ev,
+              }));
+              setEventFeed((prev) => [...prev, ...newItems].slice(-40));
+
+              const jokerEv = parsed.events.find((e) => e.type === "JOKER_TRIGGERED");
+              if (jokerEv && jokerEv.type === "JOKER_TRIGGERED") {
+                setLastTriggeredJokerId(null);
+                requestAnimationFrame(() => setLastTriggeredJokerId(jokerEv.jokerId));
+              }
+            }
+          }
+        } catch {
+          setLastError("收到无法解析的服务端消息");
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        setStatus("disconnected");
+      });
+
+      ws.addEventListener("error", () => {
+        setLastError("无法连接到联机服务器（请确认服务端已运行在 8787 端口）");
+      });
+    },
+    [playerId],
+  );
+
+  const sendIntent = useCallback((intent: ClientIntent) => {
+    const ws = socketRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setLastError("连接尚未就绪");
+      return;
+    }
+    setLastError(null);
+    ws.send(JSON.stringify(intent));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      socketRef.current?.close();
+    };
+  }, []);
+
+  return {
+    playerId,
+    status,
+    view,
+    eventFeed,
+    lastTriggeredJokerId,
+    lastError,
+    connectAndJoin,
+    sendIntent,
+    disconnect,
+  };
+}

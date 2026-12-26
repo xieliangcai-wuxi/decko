@@ -1,0 +1,285 @@
+import type {
+  CardInstance,
+  JokerInstance,
+  PlayerPublicView,
+  PlayerView,
+  RoundPhase,
+} from "@decko/shared";
+import { describe, expect, it } from "vitest";
+import type { EngineState, ServerPlayerState } from "../index";
+import { projectPlayerView } from "./projector";
+
+function makeCard(instanceId: string, rank: CardInstance["rank"]): CardInstance {
+  return {
+    instanceId,
+    defId: `definition-${instanceId}`,
+    rank,
+    suit: "spades",
+    kind: "starting",
+  };
+}
+
+function makeJoker(instanceId: string): JokerInstance {
+  return {
+    instanceId,
+    defId: `definition-${instanceId}`,
+    name: `Joker ${instanceId}`,
+    trigger: "BUY",
+    effectText: "Test effect",
+    cost: 2,
+  };
+}
+
+function makePlayer(
+  overrides: Partial<ServerPlayerState> & Pick<ServerPlayerState, "playerId" | "seatIndex">,
+): ServerPlayerState {
+  return {
+    playerId: overrides.playerId,
+    displayName: overrides.displayName ?? overrides.playerId,
+    seatIndex: overrides.seatIndex,
+    isBot: overrides.isBot ?? false,
+    chips: overrides.chips ?? 1000,
+    currentBet: overrides.currentBet ?? 0,
+    folded: overrides.folded ?? false,
+    burnedThisRound: overrides.burnedThisRound ?? false,
+    hasLoan: overrides.hasLoan ?? false,
+    connected: overrides.connected ?? true,
+    deck: overrides.deck ?? [],
+    hand: overrides.hand ?? [],
+    discard: overrides.discard ?? [],
+    jokers: overrides.jokers ?? [],
+  };
+}
+
+function makeState(overrides: Partial<EngineState> = {}): EngineState {
+  const viewer = makePlayer({
+    playerId: "viewer",
+    displayName: "Viewer",
+    seatIndex: 0,
+    chips: 900,
+    currentBet: 10,
+    hand: [makeCard("viewer-card-1", 14), makeCard("viewer-card-2", 13)],
+    deck: [makeCard("viewer-deck-secret", 2)],
+    discard: [makeCard("viewer-discard-1", 3)],
+    jokers: [makeJoker("viewer-joker-1")],
+  });
+  const openOpponent = makePlayer({
+    playerId: "opponent-open",
+    displayName: "Open Opponent",
+    seatIndex: 1,
+    chips: 850,
+    currentBet: 20,
+    hand: [makeCard("opponent-open-secret-a", 12), makeCard("opponent-open-secret-b", 11)],
+    deck: [makeCard("opponent-open-deck-secret", 4)],
+    discard: [makeCard("opponent-open-discard-1", 5)],
+    jokers: [makeJoker("opponent-open-joker-1")],
+  });
+  const foldedOpponent = makePlayer({
+    playerId: "opponent-folded",
+    displayName: "Folded Opponent",
+    seatIndex: 2,
+    folded: true,
+    hand: [makeCard("opponent-folded-secret-a", 10)],
+    deck: [makeCard("opponent-folded-deck-secret", 6)],
+    discard: [makeCard("opponent-folded-discard-1", 7)],
+  });
+
+  return {
+    roomId: "room-velvet",
+    hostPlayerId: "viewer",
+    seed: 42,
+    round: 3,
+    maxRounds: 8,
+    phase: "BETTING",
+    pot: 45,
+    currentBlind: 10,
+    highestBet: 20,
+    activePlayerId: "opponent-open",
+    dealerSeatIndex: 1,
+    players: [viewer, openOpponent, foldedOpponent],
+    marketDeck: [makeCard("market-deck-secret", 6)],
+    marketRow: [makeCard("market-card-1", 8), makeCard("market-card-2", 9)],
+    jokerRow: [makeJoker("market-joker-1")],
+    ...overrides,
+  };
+}
+
+function getOpponent(view: PlayerView, playerId: string): PlayerPublicView {
+  const opponent = view.opponents.find((candidate) => candidate.playerId === playerId);
+  if (opponent === undefined) {
+    throw new Error(`Missing opponent ${playerId}`);
+  }
+  return opponent;
+}
+
+describe("projectPlayerView", () => {
+  it("maps room metadata, self hand, public counts, and market rows", () => {
+    const state = makeState({
+      round: 5,
+      maxRounds: 12,
+      pot: 77,
+      currentBlind: 15,
+      highestBet: 33,
+      activePlayerId: "viewer",
+      dealerSeatIndex: 2,
+    });
+    const view = projectPlayerView(state, "viewer");
+
+    expect(view.roomId).toBe("room-velvet");
+    expect(view.hostPlayerId).toBe("viewer");
+    expect(view.round).toBe(5);
+    expect(view.maxRounds).toBe(12);
+    expect(view.phase).toBe("BETTING");
+    expect(view.pot).toBe(77);
+    expect(view.currentBlind).toBe(15);
+    expect(view.highestBet).toBe(33);
+    expect(view.activePlayerId).toBe("viewer");
+    expect(view.dealerSeatIndex).toBe(2);
+    expect(view.self.playerId).toBe("viewer");
+    expect(view.self.hand.map((entry) => entry.instanceId)).toEqual([
+      "viewer-card-1",
+      "viewer-card-2",
+    ]);
+    expect(view.self.visibleHand).toEqual(view.self.hand);
+    expect(view.self).toMatchObject({
+      displayName: "Viewer",
+      seatIndex: 0,
+      isBot: false,
+      chips: 900,
+      currentBet: 10,
+      folded: false,
+      burnedThisRound: false,
+      hasLoan: false,
+      connected: true,
+      handCount: 2,
+      deckCount: 1,
+      discardCount: 1,
+    });
+    expect(view.self.jokers.map((joker) => joker.instanceId)).toEqual(["viewer-joker-1"]);
+    expect(view.opponents.map((player) => player.playerId)).toEqual([
+      "opponent-open",
+      "opponent-folded",
+    ]);
+    expect(getOpponent(view, "opponent-open")).toMatchObject({
+      displayName: "Open Opponent",
+      seatIndex: 1,
+      chips: 850,
+      currentBet: 20,
+      handCount: 2,
+      deckCount: 1,
+      discardCount: 1,
+    });
+    expect(view.marketCards.map((entry) => entry.instanceId)).toEqual([
+      "market-card-1",
+      "market-card-2",
+    ]);
+    expect(view.marketJokers.map((entry) => entry.instanceId)).toEqual(["market-joker-1"]);
+    expect(view).not.toHaveProperty("marketDeck");
+    expect(view.self).not.toHaveProperty("deck");
+    expect(JSON.stringify(view)).not.toContain("market-deck-secret");
+    expect(JSON.stringify(view)).not.toContain("viewer-deck-secret");
+  });
+
+  it("hides all opponent cards in every pre-showdown phase", () => {
+    const hiddenPhases: readonly RoundPhase[] = ["LOBBY", "DEAL", "BURN", "BETTING", "MARKET"];
+
+    for (const phase of hiddenPhases) {
+      const view = projectPlayerView(makeState({ phase }), "viewer");
+
+      for (const opponent of view.opponents) {
+        expect(opponent.visibleHand).toEqual(
+          Array.from({ length: opponent.handCount }, () => ({ hidden: true })),
+        );
+        expect(
+          opponent.visibleHand.every(
+            (entry) => Object.keys(entry).length === 1 && "hidden" in entry && entry.hidden,
+          ),
+        ).toBe(true);
+      }
+      expect(getOpponent(view, "opponent-open").visibleHand).toHaveLength(2);
+      expect(getOpponent(view, "opponent-folded").visibleHand).toHaveLength(1);
+    }
+  });
+
+  it("removes opponent hidden-card and deck IDs from a BETTING view", () => {
+    const view = projectPlayerView(makeState({ phase: "BETTING" }), "viewer");
+
+    for (const opponent of view.opponents) {
+      expect(opponent.visibleHand).toEqual(
+        Array.from({ length: opponent.handCount }, () => ({ hidden: true })),
+      );
+    }
+
+    const serialized = JSON.stringify(view);
+    const privateIds = [
+      "opponent-open-secret-a",
+      "opponent-open-secret-b",
+      "opponent-folded-secret-a",
+      "opponent-open-deck-secret",
+      "opponent-folded-deck-secret",
+      "market-deck-secret",
+    ];
+    for (const privateId of privateIds) {
+      expect(serialized).not.toContain(privateId);
+    }
+    expect(serialized).not.toContain("opponent-open-secret");
+    expect(serialized).not.toContain("opponent-folded-secret");
+  });
+
+  it("reveals only non-folded opponents at SHOWDOWN", () => {
+    const view = projectPlayerView(makeState({ phase: "SHOWDOWN" }), "viewer");
+    const open = getOpponent(view, "opponent-open");
+    const folded = getOpponent(view, "opponent-folded");
+
+    expect(
+      open.visibleHand.map((entry) => ("hidden" in entry ? "hidden" : entry.instanceId)),
+    ).toEqual(["opponent-open-secret-a", "opponent-open-secret-b"]);
+    expect(folded.visibleHand).toEqual([{ hidden: true }]);
+
+    const serialized = JSON.stringify(view);
+    expect(serialized).toContain("opponent-open-secret-a");
+    expect(serialized).not.toContain("opponent-folded-secret-a");
+    expect(serialized).not.toContain("opponent-open-deck-secret");
+    expect(serialized).not.toContain("opponent-folded-deck-secret");
+    expect(serialized).not.toContain("market-deck-secret");
+  });
+
+  it("uses the same reveal rule at GAME_OVER", () => {
+    const view = projectPlayerView(makeState({ phase: "GAME_OVER" }), "viewer");
+    const open = getOpponent(view, "opponent-open");
+    const folded = getOpponent(view, "opponent-folded");
+
+    expect(open.visibleHand).toHaveLength(2);
+    expect(open.visibleHand.every((entry) => !("hidden" in entry))).toBe(true);
+    expect(folded.visibleHand).toEqual([{ hidden: true }]);
+  });
+
+  it("returns copies without exposing mutable state references", () => {
+    const state = makeState({ phase: "SHOWDOWN" });
+    const view = projectPlayerView(state, "viewer");
+    const selfCard = view.self.hand[0];
+    const marketCard = view.marketCards[0];
+    const revealedCard = getOpponent(view, "opponent-open").visibleHand[0];
+
+    if (selfCard === undefined || marketCard === undefined || revealedCard === undefined) {
+      throw new Error("Expected projected cards to exist");
+    }
+    if ("hidden" in revealedCard) {
+      throw new Error("Expected the non-folded opponent hand to be revealed");
+    }
+
+    selfCard.rank = 2;
+    marketCard.rank = 2;
+    revealedCard.rank = 2;
+
+    const stateViewer = state.players.find((player) => player.playerId === "viewer");
+    const stateOpen = state.players.find((player) => player.playerId === "opponent-open");
+    expect(stateViewer?.hand[0]?.rank).toBe(14);
+    expect(state.marketRow[0]?.rank).toBe(8);
+    expect(stateOpen?.hand[0]?.rank).toBe(12);
+  });
+
+  it("rejects an unknown viewer", () => {
+    expect(() => projectPlayerView(makeState(), "unknown-player")).toThrow(/not a player/);
+  });
+});

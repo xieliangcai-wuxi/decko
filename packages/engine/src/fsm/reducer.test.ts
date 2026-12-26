@@ -1,0 +1,1178 @@
+import type { CardInstance, ClientIntent, DomainEvent, JokerInstance } from "@decko/shared";
+import { describe, expect, it } from "vitest";
+import {
+  EngineError,
+  type EngineState,
+  JOKER_CATALOG,
+  type ReduceResult,
+  type SeededRng,
+  type ServerPlayerState,
+  addPlayerToLobby,
+  chooseBotIntent,
+  createLobbyState,
+  createSeededRng,
+  reduceEngineAction,
+  removePlayerFromLobby,
+  setPlayerConnected,
+} from "../index";
+
+const HOST_ID = "host";
+const ROOM_ID = "velvet-room";
+const STRONG_HAND = [14, 14, 14, 5, 3] as const;
+const WEAK_HAND = [2, 4, 6, 8, 11] as const;
+const SUIT_PATTERN: readonly CardInstance["suit"][] = [
+  "spades",
+  "hearts",
+  "clubs",
+  "diamonds",
+  "spades",
+];
+
+let cardSerial = 0;
+
+function makeCard(rank: CardInstance["rank"], suit: CardInstance["suit"] = "spades"): CardInstance {
+  cardSerial += 1;
+  return {
+    instanceId: `test-card-${cardSerial}`,
+    defId: `test-def-${cardSerial}`,
+    rank,
+    suit,
+    kind: "starting",
+  };
+}
+
+function rigHand(player: ServerPlayerState, ranks: readonly CardInstance["rank"][]): void {
+  player.hand = ranks.map((rank, index) => makeCard(rank, SUIT_PATTERN[index] ?? "clubs"));
+}
+
+function jokerFromCatalog(defId: string, instanceId = `test:${defId}`): JokerInstance {
+  const entry = JOKER_CATALOG.find((joker) => joker.defId === defId);
+  if (entry === undefined) throw new Error(`Unknown joker ${defId}`);
+  return {
+    instanceId,
+    defId: entry.defId,
+    name: entry.name,
+    trigger: entry.trigger,
+    effectText: entry.effectText,
+    cost: entry.cost,
+  };
+}
+
+function lobbyWith(playerCount: number, seed = 12345): EngineState {
+  let state = createLobbyState({
+    roomId: ROOM_ID,
+    hostPlayerId: HOST_ID,
+    hostDisplayName: "Host",
+    seed,
+  });
+  for (let index = 1; index < playerCount; index += 1) {
+    state = addPlayerToLobby(state, {
+      playerId: `p${index}`,
+      displayName: `Player ${index}`,
+      isBot: true,
+    });
+  }
+  return state;
+}
+
+function startedGame(playerCount: number, seed: number): EngineState {
+  return reduceEngineAction(
+    lobbyWith(playerCount, seed),
+    HOST_ID,
+    { type: "START_GAME" },
+    createSeededRng(seed),
+  ).nextState;
+}
+
+function playerById(state: EngineState, playerId: string): ServerPlayerState {
+  const player = state.players.find((candidate) => candidate.playerId === playerId);
+  if (player === undefined) throw new Error(`Missing player ${playerId}`);
+  return player;
+}
+
+function activePlayer(state: EngineState): ServerPlayerState {
+  const player = state.players.find((candidate) => candidate.playerId === state.activePlayerId);
+  if (player === undefined) throw new Error(`No active player in phase ${state.phase}`);
+  return player;
+}
+
+function sumChips(state: EngineState): number {
+  return state.players.reduce((total, player) => total + player.chips, 0);
+}
+
+function expectEngineError(run: () => unknown, code: string): void {
+  try {
+    run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).code).toBe(code);
+    return;
+  }
+  throw new Error(`Expected EngineError with code ${code}`);
+}
+
+function finishBurnPhase(state: EngineState): EngineState {
+  let current = state;
+  const rng = createSeededRng(1);
+  let guard = 0;
+  while (current.phase === "BURN") {
+    guard += 1;
+    if (guard > 16) throw new Error("BURN phase did not terminate");
+    const actorId = current.activePlayerId;
+    if (actorId === null) throw new Error("No active player during BURN");
+    current = reduceEngineAction(current, actorId, { type: "SKIP_BURN" }, rng).nextState;
+  }
+  return current;
+}
+
+function toBetting(playerCount = 4, seed = 12345): EngineState {
+  return finishBurnPhase(startedGame(playerCount, seed));
+}
+
+function rigWinningHandFor(state: EngineState, winnerId: string): void {
+  for (const player of state.players) {
+    rigHand(player, player.playerId === winnerId ? STRONG_HAND : WEAK_HAND);
+  }
+}
+
+function playAllChecks(state: EngineState, rng: SeededRng): EngineState {
+  let current = state;
+  let guard = 0;
+  while (current.phase === "BETTING") {
+    guard += 1;
+    if (guard > 16) throw new Error("BETTING phase did not terminate");
+    const actorId = current.activePlayerId;
+    if (actorId === null) throw new Error("No active bettor");
+    current = reduceEngineAction(current, actorId, { type: "CALL" }, rng).nextState;
+  }
+  return current;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      deepFreeze(child);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+interface BotGameRecord {
+  intents: Array<ClientIntent["type"]>;
+  events: DomainEvent[];
+  startedRounds: Array<{ round: number; blind: number }>;
+  state: EngineState;
+  steps: number;
+}
+
+function playBotGame(seed: number, playerCount = 4): BotGameRecord {
+  const rng = createSeededRng(seed);
+  const startResult = reduceEngineAction(
+    lobbyWith(playerCount, seed),
+    HOST_ID,
+    { type: "START_GAME" },
+    rng,
+  );
+  let state = startResult.nextState;
+  const events: DomainEvent[] = [...startResult.events];
+  const intents: Array<ClientIntent["type"]> = [];
+  let steps = 0;
+
+  while (state.phase !== "GAME_OVER") {
+    steps += 1;
+    if (steps > 50_000) throw new Error("Bot game exceeded its action budget");
+    const actorId = state.activePlayerId;
+    if (actorId === null) {
+      throw new Error(`No active player during ${state.phase} in round ${state.round}`);
+    }
+    const intent = chooseBotIntent(state, actorId, rng);
+    if (intent === null) {
+      throw new Error(`Bot ${actorId} returned no intent during ${state.phase}`);
+    }
+    intents.push(intent.type);
+    const result = reduceEngineAction(state, actorId, intent, rng);
+    events.push(...result.events);
+    state = result.nextState;
+  }
+
+  const startedRounds: Array<{ round: number; blind: number }> = [];
+  for (const event of events) {
+    if (event.type === "ROUND_STARTED") {
+      startedRounds.push({ round: event.round, blind: event.blind });
+    }
+  }
+
+  return { intents, events, startedRounds, state, steps };
+}
+
+describe("lobby helpers", () => {
+  it("creates a deterministic 20-chip lobby with twelve rounds and a host seat", () => {
+    const state = createLobbyState({
+      roomId: ROOM_ID,
+      hostPlayerId: HOST_ID,
+      hostDisplayName: "Host",
+      seed: 7,
+    });
+
+    expect(state.roomId).toBe(ROOM_ID);
+    expect(state.hostPlayerId).toBe(HOST_ID);
+    expect(state.seed).toBe(7);
+    expect(state.phase).toBe("LOBBY");
+    expect(state.round).toBe(0);
+    expect(state.maxRounds).toBe(12);
+    expect(state.pot).toBe(0);
+    expect(state.currentBlind).toBe(0);
+    expect(state.highestBet).toBe(0);
+    expect(state.activePlayerId).toBeNull();
+    expect(state.dealerSeatIndex).toBe(0);
+    expect(state.marketDeck).toEqual([]);
+    expect(state.marketRow).toEqual([]);
+    expect(state.jokerRow).toEqual([]);
+    expect(state.players).toHaveLength(1);
+    expect(state.players[0]).toMatchObject({
+      playerId: HOST_ID,
+      displayName: "Host",
+      seatIndex: 0,
+      isBot: false,
+      chips: 20,
+      currentBet: 0,
+      folded: false,
+      burnedThisRound: false,
+      hasLoan: false,
+      connected: true,
+    });
+
+    const first = createLobbyState({ roomId: "a", hostPlayerId: "h", hostDisplayName: "H" });
+    const second = createLobbyState({ roomId: "a", hostPlayerId: "h", hostDisplayName: "H" });
+    expect(first.seed).toBe(second.seed);
+    expect(first).toEqual(second);
+  });
+
+  it("adds at most five players during LOBBY without mutating its input", () => {
+    const lobby = lobbyWith(4, 7);
+    expect(lobby.players).toHaveLength(4);
+    const snapshot = JSON.parse(JSON.stringify(lobby)) as EngineState;
+
+    const added = addPlayerToLobby(lobby, {
+      playerId: "p4",
+      displayName: "Fifth",
+      isBot: true,
+    });
+    expect(added.players.map((player) => player.playerId)).toEqual([
+      HOST_ID,
+      "p1",
+      "p2",
+      "p3",
+      "p4",
+    ]);
+    expect(added.players.map((player) => player.seatIndex)).toEqual([0, 1, 2, 3, 4]);
+    expect(playerById(added, "p4")).toMatchObject({
+      displayName: "Fifth",
+      isBot: true,
+      chips: 20,
+      connected: true,
+    });
+    expect(lobby).toEqual(snapshot);
+
+    expectEngineError(
+      () => addPlayerToLobby(added, { playerId: "p5", displayName: "Sixth" }),
+      "ROOM_FULL",
+    );
+    expectEngineError(
+      () => addPlayerToLobby(lobby, { playerId: "p1", displayName: "Duplicate" }),
+      "PLAYER_ALREADY_EXISTS",
+    );
+    expectEngineError(
+      () => addPlayerToLobby(startedGame(2, 7), { playerId: "late", displayName: "Late" }),
+      "INVALID_PHASE",
+    );
+  });
+
+  it("removes players, compacts seats, promotes a new host and tracks connectivity", () => {
+    const lobby = lobbyWith(3, 11);
+    const withoutP1 = removePlayerFromLobby(lobby, "p1");
+    expect(withoutP1.players.map((player) => player.playerId)).toEqual([HOST_ID, "p2"]);
+    expect(withoutP1.players.map((player) => player.seatIndex)).toEqual([0, 1]);
+    expect(lobby.players).toHaveLength(3);
+
+    const withoutHost = removePlayerFromLobby(lobby, HOST_ID);
+    expect(withoutHost.hostPlayerId).toBe("p1");
+    expect(withoutHost.players.map((player) => player.playerId)).toEqual(["p1", "p2"]);
+    expect(withoutHost.players.map((player) => player.seatIndex)).toEqual([0, 1]);
+
+    const rejoined = addPlayerToLobby(withoutHost, { playerId: "p9", displayName: "Nine" });
+    expect(rejoined.players.map((player) => player.seatIndex)).toEqual([0, 1, 2]);
+
+    const disconnected = setPlayerConnected(lobby, "p2", false);
+    expect(playerById(disconnected, "p2").connected).toBe(false);
+    expect(playerById(lobby, "p2").connected).toBe(true);
+
+    expectEngineError(() => setPlayerConnected(lobby, "ghost", false), "PLAYER_NOT_FOUND");
+    expectEngineError(() => removePlayerFromLobby(lobby, "ghost"), "PLAYER_NOT_FOUND");
+    expectEngineError(() => removePlayerFromLobby(startedGame(2, 4), HOST_ID), "INVALID_PHASE");
+  });
+});
+
+describe("START_GAME", () => {
+  it("requires the host and at least two players", () => {
+    const lobby = lobbyWith(3, 9);
+    expectEngineError(
+      () => reduceEngineAction(lobby, "p1", { type: "START_GAME" }, createSeededRng(1)),
+      "NOT_HOST",
+    );
+
+    const solo = createLobbyState({
+      roomId: "solo",
+      hostPlayerId: HOST_ID,
+      hostDisplayName: "Host",
+      seed: 2,
+    });
+    expectEngineError(
+      () => reduceEngineAction(solo, HOST_ID, { type: "START_GAME" }, createSeededRng(1)),
+      "NOT_ENOUGH_PLAYERS",
+    );
+
+    const playing = startedGame(2, 5);
+    expectEngineError(
+      () => reduceEngineAction(playing, HOST_ID, { type: "START_GAME" }, createSeededRng(1)),
+      "INVALID_PHASE",
+    );
+    expect(lobby.phase).toBe("LOBBY");
+    expect(solo.phase).toBe("LOBBY");
+  });
+
+  it("deals starting decks, market rows, jokers and blinds into round-one BURN", () => {
+    const lobby = lobbyWith(4, 2024);
+    const result = reduceEngineAction(
+      lobby,
+      HOST_ID,
+      { type: "START_GAME" },
+      createSeededRng(2024),
+    );
+    const state = result.nextState;
+
+    expect(state.phase).toBe("BURN");
+    expect(state.round).toBe(1);
+    expect(state.seed).toBe(2024);
+    expect(state.currentBlind).toBe(2);
+    expect(state.pot).toBe(8);
+    expect(state.highestBet).toBe(0);
+    expect(state.dealerSeatIndex).toBe(0);
+    expect(state.marketRow).toHaveLength(4);
+    expect(state.marketDeck).toHaveLength(48);
+    expect(state.jokerRow).toHaveLength(3);
+    expect(new Set(state.jokerRow.map((joker) => joker.defId)).size).toBe(3);
+    expect(state.activePlayerId).toBe("p1");
+
+    const dealtInstanceIds = [
+      ...state.players.flatMap((player) => [...player.deck, ...player.hand, ...player.discard]),
+      ...state.marketRow,
+      ...state.marketDeck,
+    ].map((card) => card.instanceId);
+    expect(new Set(dealtInstanceIds).size).toBe(108);
+
+    for (const player of state.players) {
+      expect(player.chips).toBe(18);
+      expect(player.hand).toHaveLength(5);
+      expect(player.deck).toHaveLength(9);
+      expect(player.discard).toHaveLength(0);
+      expect(player.jokers).toHaveLength(0);
+      expect(player.currentBet).toBe(0);
+      expect(player.folded).toBe(false);
+      expect(player.burnedThisRound).toBe(false);
+      expect(player.hand.every((card) => card.kind === "starting")).toBe(true);
+    }
+
+    let roundStartedCount = 0;
+    let cardDealtCount = 0;
+    for (const event of result.events) {
+      if (event.type === "ROUND_STARTED") {
+        roundStartedCount += 1;
+        expect(event).toEqual({ type: "ROUND_STARTED", round: 1, blind: 2 });
+      }
+      if (event.type === "CARD_DEALT") {
+        cardDealtCount += 1;
+        expect(event.count).toBe(5);
+      }
+    }
+    expect(roundStartedCount).toBe(1);
+    expect(cardDealtCount).toBe(4);
+
+    expect(lobby.phase).toBe("LOBBY");
+    expect(lobby.pot).toBe(0);
+    expect(lobby.players.every((player) => player.hand.length === 0)).toBe(true);
+  });
+
+  it("is deterministic for a given seed and reshuffles for a different seed", () => {
+    const first = startedGame(4, 2024);
+    const second = startedGame(4, 2024);
+    const third = startedGame(4, 2025);
+
+    expect(second).toEqual(first);
+    expect(third.players[0]?.hand.map((card) => card.instanceId)).not.toEqual(
+      first.players[0]?.hand.map((card) => card.instanceId),
+    );
+  });
+});
+
+describe("BURN phase", () => {
+  it("burns a card permanently, draws a replacement and advances the active seat", () => {
+    const state = startedGame(3, 77);
+    const actor = activePlayer(state);
+    const burnedCard = actor.hand[1];
+    if (burnedCard === undefined) throw new Error("Expected a second card in hand");
+    const deckBefore = actor.deck.length;
+    const potBefore = state.pot;
+
+    const result = reduceEngineAction(
+      state,
+      actor.playerId,
+      { type: "BURN_CARD", cardInstanceId: burnedCard.instanceId },
+      createSeededRng(91),
+    );
+    const next = result.nextState;
+    const after = playerById(next, actor.playerId);
+
+    expect(after.hand).toHaveLength(5);
+    expect(after.hand.some((card) => card.instanceId === burnedCard.instanceId)).toBe(false);
+    expect(after.deck).toHaveLength(deckBefore - 1);
+    expect(after.discard.some((card) => card.instanceId === burnedCard.instanceId)).toBe(false);
+    expect(after.burnedThisRound).toBe(true);
+    expect(next.phase).toBe("BURN");
+    expect(next.activePlayerId).not.toBe(actor.playerId);
+    expect(next.pot).toBe(potBefore);
+    expect(result.events).toContainEqual({
+      type: "CARD_BURNED",
+      playerId: actor.playerId,
+      cardInstanceId: burnedCard.instanceId,
+    });
+    expect(
+      result.events.some(
+        (event) =>
+          event.type === "CARD_DEALT" && event.playerId === actor.playerId && event.count === 1,
+      ),
+    ).toBe(true);
+
+    expect(actor.hand).toHaveLength(5);
+    expect(actor.burnedThisRound).toBe(false);
+  });
+
+  it("applies BURN hook rewards and pot bonuses", () => {
+    const state = startedGame(2, 5);
+    const actor = activePlayer(state);
+    actor.jokers = [jokerFromCatalog("joker-ember-alchemy")];
+    const card = actor.hand[0];
+    if (card === undefined) throw new Error("Expected a card in hand");
+    const chipsBefore = actor.chips;
+    const potBefore = state.pot;
+
+    const result = reduceEngineAction(
+      state,
+      actor.playerId,
+      { type: "BURN_CARD", cardInstanceId: card.instanceId },
+      createSeededRng(3),
+    );
+    const after = playerById(result.nextState, actor.playerId);
+
+    expect(after.chips).toBe(chipsBefore + 4);
+    expect(result.nextState.pot).toBe(potBefore);
+    expect(
+      result.events.some(
+        (event) => event.type === "JOKER_TRIGGERED" && event.playerId === actor.playerId,
+      ),
+    ).toBe(true);
+  });
+
+  it("opens BETTING only after every player has finished the burn decision", () => {
+    let state = startedGame(3, 21);
+    expect(state.phase).toBe("BURN");
+    const order: string[] = [];
+
+    for (let step = 0; step < 3; step += 1) {
+      const actor = activePlayer(state);
+      order.push(actor.playerId);
+      const result = reduceEngineAction(
+        state,
+        actor.playerId,
+        { type: "SKIP_BURN" },
+        createSeededRng(1),
+      );
+      expect(result.events.some((event) => event.type === "CARD_BURNED")).toBe(false);
+      state = result.nextState;
+      if (step < 2) expect(state.phase).toBe("BURN");
+    }
+
+    expect(new Set(order).size).toBe(3);
+    expect(state.phase).toBe("BETTING");
+    expect(state.highestBet).toBe(0);
+    expect(state.activePlayerId).toBe("p1");
+    expect(state.players.every((player) => player.currentBet === 0)).toBe(true);
+    expect(state.players.every((player) => !player.burnedThisRound)).toBe(true);
+    expect(state.players.every((player) => player.hand.length === 5)).toBe(true);
+  });
+
+  it("rejects burn intents with a missing card, wrong player or wrong phase", () => {
+    const state = startedGame(3, 8);
+    const actor = activePlayer(state);
+    const other = state.players.find((player) => player.playerId !== actor.playerId);
+    if (other === undefined) throw new Error("Expected another player");
+    const otherCard = other.hand[0];
+    if (otherCard === undefined) throw new Error("Expected a card in the other hand");
+
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          state,
+          actor.playerId,
+          { type: "BURN_CARD", cardInstanceId: "missing-card" },
+          createSeededRng(1),
+        ),
+      "CARD_NOT_IN_HAND",
+    );
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          state,
+          actor.playerId,
+          { type: "BURN_CARD", cardInstanceId: otherCard.instanceId },
+          createSeededRng(1),
+        ),
+      "CARD_NOT_IN_HAND",
+    );
+    expectEngineError(
+      () => reduceEngineAction(state, other.playerId, { type: "SKIP_BURN" }, createSeededRng(1)),
+      "NOT_YOUR_TURN",
+    );
+
+    const betting = finishBurnPhase(state);
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          betting,
+          activePlayer(betting).playerId,
+          { type: "SKIP_BURN" },
+          createSeededRng(1),
+        ),
+      "INVALID_PHASE",
+    );
+  });
+});
+
+describe("BETTING phase", () => {
+  it("raises, calls, settles the pot and sends only the losers to MARKET", () => {
+    let state = toBetting(4, 42);
+    const rng = createSeededRng(7);
+    const winner = activePlayer(state);
+    rigWinningHandFor(state, winner.playerId);
+    const potBefore = state.pot;
+    const chipsBefore = winner.chips;
+    expect(potBefore).toBe(8);
+
+    const raiseResult = reduceEngineAction(
+      state,
+      winner.playerId,
+      { type: "RAISE", amount: 4 },
+      rng,
+    );
+    state = raiseResult.nextState;
+    const raised = playerById(state, winner.playerId);
+
+    expect(state.highestBet).toBe(4);
+    expect(raised.currentBet).toBe(4);
+    expect(raised.chips).toBe(chipsBefore - 4);
+    expect(state.pot).toBe(potBefore + 4);
+    expect(state.phase).toBe("BETTING");
+    expect(state.activePlayerId).not.toBe(winner.playerId);
+    expect(raiseResult.events).toContainEqual({
+      type: "BET_PLACED",
+      playerId: winner.playerId,
+      amount: 4,
+      isRaise: true,
+    });
+
+    let showdownEvents: DomainEvent[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const caller = activePlayer(state);
+      expect(caller.playerId).not.toBe(winner.playerId);
+      const callResult = reduceEngineAction(state, caller.playerId, { type: "CALL" }, rng);
+      state = callResult.nextState;
+      showdownEvents = callResult.events;
+      if (index < 2) expect(state.phase).toBe("BETTING");
+    }
+
+    expect(state.phase).toBe("MARKET");
+    expect(state.pot).toBe(0);
+    expect(playerById(state, winner.playerId).chips).toBe(chipsBefore - 4 + potBefore + 16);
+    for (const loser of state.players.filter((player) => player.playerId !== winner.playerId)) {
+      expect(loser.chips).toBe(14);
+    }
+    expect(showdownEvents).toContainEqual({
+      type: "POT_AWARDED",
+      winnerIds: [winner.playerId],
+      amount: potBefore + 16,
+    });
+    expect(state.activePlayerId).not.toBe(winner.playerId);
+    expect(sumChips(state)).toBe(80);
+  });
+
+  it("resets other players' action markers after a raise", () => {
+    let state = toBetting(4, 43);
+    const rng = createSeededRng(9);
+    const first = activePlayer(state);
+    rigWinningHandFor(state, first.playerId);
+
+    state = reduceEngineAction(state, first.playerId, { type: "CALL" }, rng).nextState;
+    expect(state.phase).toBe("BETTING");
+
+    const raiser = activePlayer(state);
+    expect(raiser.playerId).not.toBe(first.playerId);
+    const raiserChipsBefore = raiser.chips;
+    const raiseResult = reduceEngineAction(
+      state,
+      raiser.playerId,
+      { type: "RAISE", amount: 2 },
+      rng,
+    );
+    state = raiseResult.nextState;
+    expect(state.highestBet).toBe(2);
+    expect(raiseResult.events).toContainEqual({
+      type: "BET_PLACED",
+      playerId: raiser.playerId,
+      amount: 2,
+      isRaise: true,
+    });
+
+    const callerOne = activePlayer(state);
+    expect(callerOne.playerId).not.toBe(first.playerId);
+    expect(callerOne.playerId).not.toBe(raiser.playerId);
+    state = reduceEngineAction(state, callerOne.playerId, { type: "CALL" }, rng).nextState;
+    expect(state.phase).toBe("BETTING");
+
+    const callerTwo = activePlayer(state);
+    expect(callerTwo.playerId).not.toBe(first.playerId);
+    state = reduceEngineAction(state, callerTwo.playerId, { type: "CALL" }, rng).nextState;
+    expect(state.phase).toBe("BETTING");
+    expect(state.activePlayerId).toBe(first.playerId);
+
+    const response = reduceEngineAction(state, first.playerId, { type: "CALL" }, rng);
+    state = response.nextState;
+    expect(state.phase).toBe("MARKET");
+    expect(response.events.some((event) => event.type === "POT_AWARDED")).toBe(true);
+    expect(playerById(state, raiser.playerId).chips).toBe(raiserChipsBefore - 2);
+    expect(playerById(state, first.playerId).chips).toBe(18 - 2 + 16);
+    expect(sumChips(state)).toBe(80);
+  });
+
+  it("applies callDiscount from CALL hooks while still matching the highest bet", () => {
+    let state = toBetting(3, 44);
+    const rng = createSeededRng(12);
+    const raiser = activePlayer(state);
+    state = reduceEngineAction(state, raiser.playerId, { type: "RAISE", amount: 4 }, rng).nextState;
+
+    const caller = activePlayer(state);
+    caller.jokers = [jokerFromCatalog("joker-calm-caller", "test:calm-caller")];
+    const chipsBefore = caller.chips;
+    const potBefore = state.pot;
+    const result = reduceEngineAction(state, caller.playerId, { type: "CALL" }, rng);
+    const after = playerById(result.nextState, caller.playerId);
+
+    expect(after.currentBet).toBe(4);
+    expect(after.chips).toBe(chipsBefore - 2);
+    expect(result.nextState.pot).toBe(potBefore + 2);
+    expect(result.nextState.highestBet).toBe(4);
+    expect(result.nextState.phase).toBe("BETTING");
+    expect(
+      result.events.some(
+        (event) => event.type === "JOKER_TRIGGERED" && event.playerId === caller.playerId,
+      ),
+    ).toBe(true);
+    for (const event of result.events) {
+      if (event.type === "BET_PLACED") expect(event.amount).toBe(2);
+    }
+  });
+
+  it("folds, grants a free market card to discard, and auto-advances when nobody can shop", () => {
+    let state = toBetting(3, 61);
+    const rng = createSeededRng(5);
+    const potBefore = state.pot;
+    const firstFolded = activePlayer(state);
+    const topBefore = state.marketDeck[0];
+    if (topBefore === undefined) throw new Error("Expected a market deck card");
+
+    const firstFold = reduceEngineAction(state, firstFolded.playerId, { type: "FOLD" }, rng);
+    state = firstFold.nextState;
+    const firstAfter = playerById(state, firstFolded.playerId);
+    expect(firstAfter.folded).toBe(true);
+    expect(firstAfter.discard.map((card) => card.instanceId)).toContain(topBefore.instanceId);
+    expect(firstAfter.discard).toHaveLength(1);
+    expect(state.marketDeck.some((card) => card.instanceId === topBefore.instanceId)).toBe(false);
+    expect(state.marketDeck).toHaveLength(47);
+    expect(state.pot).toBe(potBefore);
+    expect(state.phase).toBe("BETTING");
+    expect(firstFold.events).toContainEqual({
+      type: "PLAYER_FOLDED",
+      playerId: firstFolded.playerId,
+    });
+    expect(firstFolded.folded).toBe(false);
+
+    const secondFolded = activePlayer(state);
+    const survivor = state.players.find(
+      (player) => !player.folded && player.playerId !== secondFolded.playerId,
+    );
+    if (survivor === undefined) throw new Error("Expected a surviving player");
+    const secondTop = state.marketDeck[0];
+    if (secondTop === undefined) throw new Error("Expected a second market deck card");
+
+    const secondFold = reduceEngineAction(state, secondFolded.playerId, { type: "FOLD" }, rng);
+    state = secondFold.nextState;
+
+    expect(
+      playerById(state, secondFolded.playerId).discard.map((card) => card.instanceId),
+    ).toContain(secondTop.instanceId);
+    expect(secondFold.events).toContainEqual({
+      type: "POT_AWARDED",
+      winnerIds: [survivor.playerId],
+      amount: potBefore,
+    });
+    expect(state.phase).toBe("BURN");
+    expect(state.round).toBe(2);
+    expect(state.currentBlind).toBe(2);
+    expect(state.dealerSeatIndex).toBe(1);
+    expect(state.pot).toBe(6);
+    expect(playerById(state, survivor.playerId).chips).toBe(18 + potBefore - 2);
+    expect(state.players.every((player) => !player.folded)).toBe(true);
+    expect(state.players.every((player) => player.hand.length === 5)).toBe(true);
+    expect(secondFold.events.some((event) => event.type === "CARD_BOUGHT")).toBe(false);
+    expect(
+      secondFold.events.some(
+        (event) => event.type === "ROUND_STARTED" && event.round === 2 && event.blind === 2,
+      ),
+    ).toBe(true);
+  });
+
+  it("applies FOLD hook rewards and extra market compensation", () => {
+    const state = toBetting(3, 62);
+    const actor = activePlayer(state);
+    actor.jokers = [
+      jokerFromCatalog("joker-graceful-exit", "test:graceful-exit"),
+      jokerFromCatalog("joker-velvet-solace", "test:velvet-solace"),
+    ];
+    const chipsBefore = actor.chips;
+
+    const result = reduceEngineAction(state, actor.playerId, { type: "FOLD" }, createSeededRng(4));
+    const after = playerById(result.nextState, actor.playerId);
+
+    expect(after.folded).toBe(true);
+    expect(after.discard).toHaveLength(2);
+    expect(result.nextState.marketDeck).toHaveLength(46);
+    expect(after.chips).toBe(chipsBefore + 3);
+    expect(result.events.filter((event) => event.type === "JOKER_TRIGGERED")).toHaveLength(2);
+  });
+
+  it("grants a single 15-chip loan without consuming the player's turn", () => {
+    const state = toBetting(3, 31);
+    const actor = activePlayer(state);
+    const chipsBefore = actor.chips;
+
+    const loanResult = reduceEngineAction(
+      state,
+      actor.playerId,
+      { type: "TAKE_LOAN" },
+      createSeededRng(1),
+    );
+    const after = playerById(loanResult.nextState, actor.playerId);
+    expect(loanResult.events).toEqual([]);
+    expect(loanResult.nextState.activePlayerId).toBe(actor.playerId);
+    expect(loanResult.nextState.phase).toBe("BETTING");
+    expect(after.chips).toBe(chipsBefore + 15);
+    expect(after.hasLoan).toBe(true);
+    expect(actor.hasLoan).toBe(false);
+    expect(actor.chips).toBe(chipsBefore);
+
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          loanResult.nextState,
+          actor.playerId,
+          { type: "TAKE_LOAN" },
+          createSeededRng(1),
+        ),
+      "LOAN_ALREADY_TAKEN",
+    );
+  });
+
+  it("rejects invalid raises and out-of-turn actions without mutating state", () => {
+    const state = toBetting(2, 45);
+    const actor = activePlayer(state);
+    const other = state.players.find((player) => player.playerId !== actor.playerId);
+    if (other === undefined) throw new Error("Expected another player");
+
+    expectEngineError(
+      () => reduceEngineAction(state, other.playerId, { type: "CALL" }, createSeededRng(1)),
+      "NOT_YOUR_TURN",
+    );
+    expectEngineError(
+      () =>
+        reduceEngineAction(state, actor.playerId, { type: "RAISE", amount: 0 }, createSeededRng(1)),
+      "INVALID_INTENT",
+    );
+
+    actor.chips = 1;
+    const snapshot = JSON.parse(JSON.stringify(state)) as EngineState;
+    expectEngineError(
+      () =>
+        reduceEngineAction(state, actor.playerId, { type: "RAISE", amount: 4 }, createSeededRng(1)),
+      "INSUFFICIENT_CHIPS",
+    );
+    expect(state).toEqual(snapshot);
+  });
+});
+
+describe("MARKET phase", () => {
+  it("sends losers to shop, buys jokers and market cards, restocks and starts the next round", () => {
+    let state = toBetting(3, 50);
+    const rng = createSeededRng(77);
+    const winner = activePlayer(state);
+    rigWinningHandFor(state, winner.playerId);
+    state = playAllChecks(state, rng);
+
+    expect(state.phase).toBe("MARKET");
+    expect(state.pot).toBe(0);
+    expect(playerById(state, winner.playerId).chips).toBe(18 + 6);
+    expectEngineError(
+      () => reduceEngineAction(state, winner.playerId, { type: "SKIP_BUY" }, rng),
+      "NOT_YOUR_TURN",
+    );
+
+    const firstBuyerId = state.activePlayerId;
+    if (firstBuyerId === null) throw new Error("Expected a shopper");
+    expect(firstBuyerId).not.toBe(winner.playerId);
+    const firstBuyer = playerById(state, firstBuyerId);
+    expect(firstBuyer.chips).toBe(18);
+
+    const jokerTarget = state.jokerRow[0];
+    if (jokerTarget === undefined) throw new Error("Expected a joker in the row");
+    const jokerBuy = reduceEngineAction(
+      state,
+      firstBuyerId,
+      { type: "BUY_CARD", targetId: jokerTarget.instanceId, targetType: "joker" },
+      rng,
+    );
+    state = jokerBuy.nextState;
+    const afterJokerBuy = playerById(state, firstBuyerId);
+
+    expect(afterJokerBuy.chips).toBe(18 - jokerTarget.cost);
+    expect(afterJokerBuy.jokers.map((joker) => joker.instanceId)).toContain(jokerTarget.instanceId);
+    expect(state.jokerRow.map((joker) => joker.defId)).not.toContain(jokerTarget.defId);
+    expect(state.jokerRow).toHaveLength(3);
+    expect(new Set(state.jokerRow.map((joker) => joker.defId)).size).toBe(3);
+    for (const ownedJoker of afterJokerBuy.jokers) {
+      expect(state.jokerRow.map((joker) => joker.defId)).not.toContain(ownedJoker.defId);
+    }
+    expect(jokerBuy.events).toContainEqual({
+      type: "CARD_BOUGHT",
+      playerId: firstBuyerId,
+      defId: jokerTarget.defId,
+      cost: jokerTarget.cost,
+    });
+
+    expect(state.phase).toBe("MARKET");
+    const secondBuyerId = state.activePlayerId;
+    if (secondBuyerId === null) throw new Error("Expected a second shopper");
+    expect(secondBuyerId).not.toBe(winner.playerId);
+    expect(secondBuyerId).not.toBe(firstBuyerId);
+
+    const cardTarget = state.marketRow[0];
+    if (cardTarget === undefined) throw new Error("Expected a market card in the row");
+    const cardCost = cardTarget.cost ?? 0;
+    const deckBefore = state.marketDeck.map((card) => card.instanceId);
+    const rowBefore = state.marketRow.map((card) => card.instanceId);
+    const secondChipsBefore = playerById(state, secondBuyerId).chips;
+
+    const cardBuy = reduceEngineAction(
+      state,
+      secondBuyerId,
+      { type: "BUY_CARD", targetId: cardTarget.instanceId, targetType: "market_card" },
+      rng,
+    );
+    state = cardBuy.nextState;
+    const afterCardBuy = playerById(state, secondBuyerId);
+
+    expect(cardBuy.events).toContainEqual({
+      type: "CARD_BOUGHT",
+      playerId: secondBuyerId,
+      defId: cardTarget.defId,
+      cost: cardCost,
+    });
+    expect(afterCardBuy.chips).toBe(secondChipsBefore - cardCost - 2);
+    expect(afterCardBuy.discard.map((card) => card.instanceId)).toContain(cardTarget.instanceId);
+    expect(state.phase).toBe("BURN");
+    expect(state.round).toBe(2);
+    expect(state.currentBlind).toBe(2);
+    expect(state.pot).toBe(6);
+    expect(state.dealerSeatIndex).toBe(1);
+    expect(state.marketRow.map((card) => card.instanceId)).not.toContain(cardTarget.instanceId);
+    expect(state.marketRow).toHaveLength(4);
+    expect(state.marketRow[state.marketRow.length - 1]?.instanceId).toBe(deckBefore[0]);
+    expect(state.marketDeck.map((card) => card.instanceId)).toEqual(deckBefore.slice(1));
+    expect(rowBefore).toContain(cardTarget.instanceId);
+    expect(state.players.every((player) => !player.folded)).toBe(true);
+    expect(state.players.every((player) => !player.burnedThisRound)).toBe(true);
+    expect(state.players.every((player) => player.hand.length === 5)).toBe(true);
+  });
+
+  it("applies BUY hook discounts to market purchases", () => {
+    let state = toBetting(3, 51);
+    const rng = createSeededRng(8);
+    const winner = activePlayer(state);
+    rigWinningHandFor(state, winner.playerId);
+    state = playAllChecks(state, rng);
+    expect(state.phase).toBe("MARKET");
+
+    const buyerId = state.activePlayerId;
+    if (buyerId === null) throw new Error("Expected a shopper");
+    const buyer = playerById(state, buyerId);
+    buyer.jokers = [jokerFromCatalog("joker-underground-auctioneer", "test:auctioneer")];
+    const target = state.marketRow[0];
+    if (target === undefined) throw new Error("Expected a market card in the row");
+    const baseCost = target.cost ?? 0;
+    const chipsBefore = buyer.chips;
+
+    const result = reduceEngineAction(
+      state,
+      buyerId,
+      { type: "BUY_CARD", targetId: target.instanceId, targetType: "market_card" },
+      rng,
+    );
+    const after = playerById(result.nextState, buyerId);
+
+    expect(baseCost).toBeGreaterThanOrEqual(2);
+    expect(after.chips).toBe(chipsBefore - (baseCost - 2));
+    expect(result.events).toContainEqual({
+      type: "CARD_BOUGHT",
+      playerId: buyerId,
+      defId: target.defId,
+      cost: baseCost - 2,
+    });
+    expect(
+      result.events.some(
+        (event) => event.type === "JOKER_TRIGGERED" && event.jokerId === "test:auctioneer",
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("game over and loans", () => {
+  it("repays an outstanding loan at GAME_OVER, ranks by chips and emits GAME_ENDED", () => {
+    let state = toBetting(2, 13);
+    state.round = state.maxRounds;
+    const rng = createSeededRng(21);
+    const borrower = activePlayer(state);
+    rigWinningHandFor(state, borrower.playerId);
+
+    const loanResult = reduceEngineAction(state, borrower.playerId, { type: "TAKE_LOAN" }, rng);
+    state = loanResult.nextState;
+    const afterLoan = playerById(state, borrower.playerId);
+    expect(afterLoan.chips).toBe(18 + 15);
+    expect(afterLoan.hasLoan).toBe(true);
+
+    state = playAllChecks(state, rng);
+    expect(state.phase).toBe("MARKET");
+    expect(playerById(state, borrower.playerId).chips).toBe(18 + 15 + 4);
+    const beforeSettlement = playerById(state, borrower.playerId).chips;
+
+    const eventsBeforeMarket: DomainEvent[] = [];
+    let finalEvents: DomainEvent[] = eventsBeforeMarket;
+    while (state.phase === "MARKET") {
+      const actorId = state.activePlayerId;
+      if (actorId === null) throw new Error("No active shopper");
+      const result = reduceEngineAction(state, actorId, { type: "SKIP_BUY" }, rng);
+      state = result.nextState;
+      finalEvents = result.events;
+    }
+
+    expect(state.phase).toBe("GAME_OVER");
+    expect(state.round).toBe(12);
+    expect(state.maxRounds).toBe(12);
+    expect(state.activePlayerId).toBeNull();
+    expect(state.pot).toBe(0);
+    const settled = playerById(state, borrower.playerId);
+    expect(settled.chips).toBe(beforeSettlement - 20);
+    expect(settled.hasLoan).toBe(true);
+    expect(sumChips(state)).toBe(40 + 15 - 20);
+
+    const ended: Extract<DomainEvent, { type: "GAME_ENDED" }>[] = [];
+    for (const event of finalEvents) {
+      if (event.type === "GAME_ENDED") ended.push(event);
+    }
+    expect(ended).toHaveLength(1);
+    const gameEnded = ended[0];
+    if (gameEnded === undefined) throw new Error("Expected GAME_ENDED");
+    expect(gameEnded.standings).toHaveLength(2);
+    expect(gameEnded.standings.map((entry) => entry.chips)).toEqual([18, 17]);
+    expect(gameEnded.standings).toEqual(
+      [...state.players]
+        .sort((left, right) => right.chips - left.chips || left.seatIndex - right.seatIndex)
+        .map((player) => ({ playerId: player.playerId, chips: player.chips })),
+    );
+  });
+});
+
+describe("chooseBotIntent", () => {
+  it("burns the lowest-rank starting card during BURN", () => {
+    const state = startedGame(2, 3);
+    const actor = activePlayer(state);
+    rigHand(actor, [8, 3, 7, 5, 2]);
+    const lowest = actor.hand.find((card) => card.rank === 2);
+    if (lowest === undefined) throw new Error("Expected the rank-2 card");
+
+    const intent = chooseBotIntent(state, actor.playerId, createSeededRng(1));
+    expect(intent).toEqual({ type: "BURN_CARD", cardInstanceId: lowest.instanceId });
+  });
+
+  it("returns null outside its turn or outside the running phases", () => {
+    const lobby = lobbyWith(2, 3);
+    expect(chooseBotIntent(lobby, HOST_ID, createSeededRng(1))).toBeNull();
+
+    const state = startedGame(3, 3);
+    const idle = state.players.find((player) => player.playerId !== state.activePlayerId);
+    if (idle === undefined) throw new Error("Expected an idle player");
+    expect(chooseBotIntent(state, idle.playerId, createSeededRng(1))).toBeNull();
+    expect(chooseBotIntent(state, "ghost", createSeededRng(1))).toBeNull();
+
+    const finished: EngineState = { ...state, phase: "GAME_OVER" };
+    expect(
+      chooseBotIntent(finished, finished.activePlayerId ?? HOST_ID, createSeededRng(1)),
+    ).toBeNull();
+  });
+
+  it("bets strong hands, folds unaffordable junk and borrows for playable hands", () => {
+    const strongState = toBetting(2, 14);
+    const strongPlayer = activePlayer(strongState);
+    rigHand(strongPlayer, [14, 14, 14, 5, 3]);
+    strongPlayer.chips = 18;
+    strongPlayer.currentBet = 0;
+    strongState.highestBet = 0;
+    expect(chooseBotIntent(strongState, strongPlayer.playerId, createSeededRng(2))?.type).toBe(
+      "RAISE",
+    );
+
+    const weakState = toBetting(2, 15);
+    const weakPlayer = activePlayer(weakState);
+    rigHand(weakPlayer, [2, 4, 6, 8, 11]);
+    weakPlayer.chips = 3;
+    weakPlayer.currentBet = 0;
+    weakPlayer.hasLoan = false;
+    weakState.highestBet = 10;
+    expect(chooseBotIntent(weakState, weakPlayer.playerId, createSeededRng(2))).toEqual({
+      type: "FOLD",
+    });
+
+    const loanState = toBetting(2, 16);
+    const loanPlayer = activePlayer(loanState);
+    rigHand(loanPlayer, [7, 7, 9, 11, 13]);
+    loanPlayer.chips = 2;
+    loanPlayer.currentBet = 0;
+    loanPlayer.hasLoan = false;
+    loanState.highestBet = 10;
+    expect(chooseBotIntent(loanState, loanPlayer.playerId, createSeededRng(2))).toEqual({
+      type: "TAKE_LOAN",
+    });
+  });
+
+  it("prefers a joker, then a market card, and skips when chips are tight", () => {
+    const state = toBetting(2, 17);
+    const shopper = activePlayer(state);
+    state.phase = "MARKET";
+    shopper.chips = 20;
+
+    const jokerIntent = chooseBotIntent(state, shopper.playerId, createSeededRng(1));
+    expect(jokerIntent?.type).toBe("BUY_CARD");
+    if (jokerIntent?.type === "BUY_CARD") {
+      expect(jokerIntent.targetType).toBe("joker");
+      expect(state.jokerRow.some((joker) => joker.instanceId === jokerIntent.targetId)).toBe(true);
+    }
+
+    state.jokerRow = [];
+    const cardIntent = chooseBotIntent(state, shopper.playerId, createSeededRng(1));
+    expect(cardIntent?.type).toBe("BUY_CARD");
+    if (cardIntent?.type === "BUY_CARD") {
+      expect(cardIntent.targetType).toBe("market_card");
+      expect(state.marketRow.some((card) => card.instanceId === cardIntent.targetId)).toBe(true);
+    }
+
+    shopper.chips = 2;
+    expect(chooseBotIntent(state, shopper.playerId, createSeededRng(1))).toEqual({
+      type: "SKIP_BUY",
+    });
+  });
+});
+
+describe("full four-player bot game", () => {
+  it("never mutates a deep-frozen input state", () => {
+    const state = deepFreeze(startedGame(3, 88));
+    const before = JSON.parse(JSON.stringify(state)) as EngineState;
+    const actor = activePlayer(state);
+    const card = actor.hand[0];
+    if (card === undefined) throw new Error("Expected a card in hand");
+
+    const result: ReduceResult = reduceEngineAction(
+      state,
+      actor.playerId,
+      { type: "BURN_CARD", cardInstanceId: card.instanceId },
+      createSeededRng(4),
+    );
+
+    expect(result.nextState).not.toBe(state);
+    expect(result.events.some((event) => event.type === "CARD_BURNED")).toBe(true);
+    expect(JSON.parse(JSON.stringify(state))).toEqual(before);
+  });
+
+  it("auto-plays twelve rounds without deadlock and reproduces the same result for the same seed", () => {
+    const first = playBotGame(20240607, 4);
+    const second = playBotGame(20240607, 4);
+
+    expect(first.state.phase).toBe("GAME_OVER");
+    expect(first.state.round).toBe(12);
+    expect(first.state.maxRounds).toBe(12);
+    expect(first.state.pot).toBe(0);
+    expect(first.state.activePlayerId).toBeNull();
+    expect(first.state.players).toHaveLength(4);
+    expect(first.steps).toBeLessThan(50_000);
+    expect(first.intents).toContain("BURN_CARD");
+    expect(first.intents).toContain("BUY_CARD");
+
+    expect(first.startedRounds.map((entry) => entry.round)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ]);
+    for (const entry of first.startedRounds) {
+      expect(entry.blind).toBe(entry.round <= 4 ? 2 : entry.round <= 8 ? 4 : 6);
+    }
+
+    const ended: Extract<DomainEvent, { type: "GAME_ENDED" }>[] = [];
+    for (const event of first.events) {
+      if (event.type === "GAME_ENDED") ended.push(event);
+    }
+    expect(ended).toHaveLength(1);
+    const gameEnded = ended[0];
+    if (gameEnded === undefined) throw new Error("Expected GAME_ENDED");
+    expect(gameEnded.standings).toHaveLength(4);
+    const standingsChips = gameEnded.standings.map((entry) => entry.chips);
+    expect([...standingsChips].sort((left, right) => right - left)).toEqual(standingsChips);
+    expect(gameEnded.standings).toEqual(
+      [...first.state.players]
+        .sort((left, right) => right.chips - left.chips || left.seatIndex - right.seatIndex)
+        .map((player) => ({ playerId: player.playerId, chips: player.chips })),
+    );
+
+    const standingsTotal = gameEnded.standings.reduce((total, entry) => total + entry.chips, 0);
+    expect(standingsTotal).toBe(sumChips(first.state));
+
+    expect(second.steps).toBe(first.steps);
+    expect(second.intents).toEqual(first.intents);
+    expect(second.events).toEqual(first.events);
+    expect(second.startedRounds).toEqual(first.startedRounds);
+    expect(second.state).toEqual(first.state);
+  });
+});

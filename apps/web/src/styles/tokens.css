@@ -1,0 +1,253 @@
+@import "tailwindcss";
+
+:root {
+  /* Velvet Felt Surface */
+  --felt-deep: #071e19;
+  --felt-base: #0b2e26;
+  --felt-spot: #134a3c;
+  --felt-rail: #1f140e;
+  --felt-rail-highlight: #3a2418;
+
+  /* Card Paper & Ink */
+  --ivory-paper: #f7f3e9;
+  --ivory-edge: #e7decb;
+  --ink-obsidian: #1a1d22;
+  --ink-muted: #5a554c;
+  --suit-red: #c83e37;
+  --suit-black: #1a1d22;
+
+  /* Metallic Accents */
+  --gold-bright: #e6c667;
+  --gold-base: #d4af37;
+  --gold-dim: #9a7b24;
+
+  /* 6 Gemstone Trigger Palette */
+  --gem-deal: #2e7d6b;
+  --gem-raise: #b83b3b;
+  --gem-call: #2f5d8a;
+  --gem-burn: #c46a24;
+  --gem-fold: #6d4c8c;
+  --gem-buy: #a68227;
+
+  /* Typography (Zero external CDN dependency, crisp local stack) */
+  --font-display: "Georgia", "Palatino Linotype", "Book Antiqua", "Songti SC", serif;
+  --font-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+  --font-sans: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--felt-deep);
+  color: #f4efe4;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Emerald Velvet Felt Table with fine woven grain */
+.velvet-felt {
+  background: radial-gradient(
+      ellipse 72% 58% at 50% 44%,
+      rgba(24, 92, 74, 0.55) 0%,
+      rgba(11, 46, 38, 0.92) 58%,
+      rgba(7, 29, 24, 1) 100%
+    ), var(--felt-deep);
+  position: relative;
+}
+
+.velvet-felt::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.055;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  z-index: 0;
+}
+
+/* Warm ivory card stock texture */
+.card-ivory {
+  background: linear-gradient(145deg, #fbf8f1 0%, #f5efe2 55%, #ede4d2 100%);
+  box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 0
+    rgba(255, 255, 255, 0.85);
+}
+
+/* Ornate card back pattern */
+.card-back-pattern {
+  background-color: #162b26;
+  background-image: radial-gradient(circle at 50% 50%, rgba(212, 175, 55, 0.22) 0%, transparent 62%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(212, 175, 55, 0.09) 0px,
+      rgba(212, 175, 55, 0.09) 1px,
+      transparent 1px,
+      transparent 9px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(212, 175, 55, 0.09) 0px,
+      rgba(212, 175, 55, 0.09) 1px,
+      transparent 1px,
+      transparent 9px
+    );
+}
+
+/* 3D Flip helpers */
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* Joker gold shimmer pulse */
+@keyframes goldPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(212, 175, 55, 0.75), 0 12px 26px rgba(0, 0, 0, 0.55);
+    transform: translateY(0) scale(1);
+  }
+  35% {
+    box-shadow: 0 0 0 10px rgba(212, 175, 55, 0), 0 18px 34px rgba(212, 175, 55, 0.35);
+    transform: translateY(-10px) scale(1.04);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(212, 175, 55, 0), 0 12px 26px rgba(0, 0, 0, 0.55);
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-joker-trigger {
+  animation: goldPulse 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Burn ember glow */
+@keyframes burnEmber {
+  0% {
+    box-shadow: 0 0 0 0 rgba(226, 92, 42, 0.8);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 24px 6px rgba(226, 92, 42, 0.55);
+    filter: brightness(1.12) sepia(0.35);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(226, 92, 42, 0);
+    filter: brightness(0.75) grayscale(0.5);
+  }
+}
+
+.animate-burn {
+  animation: burnEmber 0.55s ease-out forwards;
+}
+
+/* Dynamic Pot & Action Bubble animations */
+@keyframes potPop {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(230, 198, 103, 0.7);
+  }
+  40% {
+    transform: scale(1.07);
+    box-shadow: 0 0 0 12px rgba(230, 198, 103, 0);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(230, 198, 103, 0);
+  }
+}
+
+.animate-pot-pop {
+  animation: potPop 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes floatUpFade {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.9);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-22px) scale(0.98);
+  }
+}
+
+.animate-float-delta {
+  animation: floatUpFade 1.15s ease-out forwards;
+}
+
+@keyframes actionPop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-action-pop {
+  animation: actionPop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Stage Alert Banner (Velvet & Gold unified toast) */
+@keyframes stageAlertIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-stage-alert {
+  animation: stageAlertIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Custom Velvet & Gold Scrollbar */
+.velvet-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(212, 175, 55, 0.45) rgba(6, 24, 20, 0.5);
+}
+
+.velvet-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.velvet-scroll::-webkit-scrollbar-track {
+  background: rgba(6, 24, 20, 0.45);
+  border-radius: 999px;
+}
+
+.velvet-scroll::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(212, 175, 55, 0.55), rgba(154, 123, 36, 0.45));
+  border-radius: 999px;
+}
+
+.velvet-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(230, 198, 103, 0.75);
+}
