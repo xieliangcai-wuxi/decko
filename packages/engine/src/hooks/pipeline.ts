@@ -1,4 +1,4 @@
-import type { DomainEvent, JokerInstance, JokerTrigger } from "@decko/shared";
+import type { CardInstance, DomainEvent, JokerInstance, JokerTrigger } from "@decko/shared";
 import type { CardHookContext, CardHookDefinition, EngineState, SeededRng } from "../index";
 
 export interface HookModifierResult {
@@ -17,7 +17,24 @@ export interface HookExecutionContext extends CardHookContext {
 interface ScheduledHook {
   definition: CardHookDefinition;
   joker: JokerInstance | null;
+  marketCard: CardInstance | null;
   order: number;
+}
+
+function formatDeltaBadge(before: HookModifierResult, after: HookModifierResult): string | null {
+  const parts: string[] = [];
+  const chipDiff = (after.chipDelta ?? 0) - (before.chipDelta ?? 0);
+  const potDiff = (after.potBonus ?? 0) - (before.potBonus ?? 0);
+  const callDiff = (after.callDiscount ?? 0) - (before.callDiscount ?? 0);
+  const buyDiff = (after.buyDiscount ?? 0) - (before.buyDiscount ?? 0);
+  const drawDiff = (after.extraDraw ?? 0) - (before.extraDraw ?? 0);
+  if (chipDiff > 0) parts.push(`+${chipDiff}₵`);
+  if (chipDiff < 0) parts.push(`${chipDiff}₵`);
+  if (potDiff > 0) parts.push(`底池 +${potDiff}₵`);
+  if (callDiff > 0) parts.push(`跟注 -${callDiff}₵`);
+  if (buyDiff > 0) parts.push(`购牌 -${buyDiff}₵`);
+  if (drawDiff > 0) parts.push(`抽牌 +${drawDiff}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function jokerSummary(joker: JokerInstance, definition: CardHookDefinition): string {
@@ -42,20 +59,24 @@ export function executeTriggerHooks(
 
   const scheduled: ScheduledHook[] = [];
   let nextOrder = 0;
-  const schedule = (definition: CardHookDefinition | undefined, joker: JokerInstance | null) => {
+  const schedule = (
+    definition: CardHookDefinition | undefined,
+    joker: JokerInstance | null,
+    marketCard: CardInstance | null,
+  ) => {
     if (definition === undefined || !definition.triggers.includes(trigger)) {
       return;
     }
-    scheduled.push({ definition, joker, order: nextOrder });
+    scheduled.push({ definition, joker, marketCard, order: nextOrder });
     nextOrder += 1;
   };
 
   for (const joker of player.jokers) {
-    schedule(registry.get(joker.defId), joker);
+    schedule(registry.get(joker.defId), joker, null);
   }
   for (const card of player.hand) {
     if (card.kind === "market") {
-      schedule(registry.get(card.defId), null);
+      schedule(registry.get(card.defId), null, card);
     }
   }
 
@@ -64,7 +85,7 @@ export function executeTriggerHooks(
       left.definition.priority - right.definition.priority || left.order - right.order,
   );
 
-  for (const { definition, joker } of scheduled) {
+  for (const { definition, joker, marketCard } of scheduled) {
     if (joker !== null) {
       events.push({
         type: "JOKER_TRIGGERED",
@@ -73,6 +94,7 @@ export function executeTriggerHooks(
         summary: jokerSummary(joker, definition),
       });
     }
+    const beforeSnapshot: HookModifierResult = { ...modifiers };
     const context: HookExecutionContext = {
       state,
       actorId,
@@ -84,6 +106,18 @@ export function executeTriggerHooks(
       modifiers,
     };
     definition.apply(context);
+    if (marketCard !== null) {
+      const badgeText = formatDeltaBadge(beforeSnapshot, modifiers);
+      if (badgeText !== null) {
+        events.push({
+          type: "MARKET_CARD_TRIGGERED",
+          playerId: actorId,
+          cardInstanceId: marketCard.instanceId,
+          cardTitle: marketCard.title ?? marketCard.defId,
+          badgeText,
+        });
+      }
+    }
   }
 
   const chipDelta = modifiers.chipDelta ?? 0;

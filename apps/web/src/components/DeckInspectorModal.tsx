@@ -1,6 +1,6 @@
 import type { CardInstance } from "@decko/shared";
 import { Flame, Layers, RotateCcw, Sparkles, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PlayingCard } from "../design-system/PlayingCard";
 
 export interface DeckInspectorModalProps {
@@ -24,6 +24,10 @@ export function DeckInspectorModal({
 }: DeckInspectorModalProps) {
   const [tab, setTab] = useState<InspectorTab>("draw");
 
+  useEffect(() => {
+    if (open) setTab("draw");
+  }, [open]);
+
   if (!open) return null;
 
   const activeDeckTotal = drawPileSorted.length + discardPile.length + hand.length;
@@ -35,7 +39,10 @@ export function DeckInspectorModal({
     tab === "draw" ? drawPileSorted : tab === "discard" ? discardPile : burnedCards;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+    <div
+      aria-label="我的个人牌库"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+    >
       <div className="w-full max-w-4xl max-h-[86vh] rounded-3xl bg-gradient-to-b from-[#102e26] to-[#071915] border border-[#d4af37]/50 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/10 bg-[#061814]/80">
@@ -67,6 +74,7 @@ export function DeckInspectorModal({
             <button
               type="button"
               onClick={() => setTab("draw")}
+              aria-pressed={tab === "draw"}
               className={[
                 "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border transition-all cursor-pointer",
                 tab === "draw"
@@ -80,6 +88,7 @@ export function DeckInspectorModal({
             <button
               type="button"
               onClick={() => setTab("discard")}
+              aria-pressed={tab === "discard"}
               className={[
                 "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border transition-all cursor-pointer",
                 tab === "discard"
@@ -93,6 +102,7 @@ export function DeckInspectorModal({
             <button
               type="button"
               onClick={() => setTab("burned")}
+              aria-pressed={tab === "burned"}
               className={[
                 "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border transition-all cursor-pointer",
                 tab === "burned"

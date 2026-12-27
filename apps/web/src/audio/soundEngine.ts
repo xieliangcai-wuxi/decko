@@ -36,6 +36,17 @@ class SoundEngine {
     return this.muted;
   }
 
+  /** Balatro-style escalating pitch chime for chained card/joker triggers */
+  playComboPop(stepIndex = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const semitones = Math.min(stepIndex, 8) * 2;
+    const root = 523.25 * 2 ** (semitones / 12);
+    this.tone(ctx, root, 0.11, "triangle", 0.14, now);
+    this.tone(ctx, root * 1.5, 0.18, "sine", 0.13, now + 0.055);
+  }
+
   play(effect: SoundEffect): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

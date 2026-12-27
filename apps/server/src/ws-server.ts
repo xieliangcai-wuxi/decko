@@ -139,6 +139,7 @@ export function createDeckoServer(options: DeckoServerOptions = {}): DeckoServer
     }
     if (lifecycle === "idle" || lifecycle === "closed") {
       lifecycle = "closed";
+      roomManager.close();
       return;
     }
     lifecycle = "closing";

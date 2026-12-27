@@ -8,6 +8,12 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("START_GAME") }),
   z.object({
+    type: z.literal("SET_ROOM_CONFIG"),
+    holdemDlc: z.boolean().optional(),
+    earlyWin60: z.boolean().optional(),
+    wildRounds: z.boolean().optional(),
+  }),
+  z.object({
     type: z.literal("ADD_BOT"),
     displayName: z.string().min(1).max(24).optional(),
   }),
@@ -17,6 +23,10 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("BURN_CARD"),
+    cardInstanceId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("DISCARD_CARD"),
     cardInstanceId: z.string().min(1),
   }),
   z.object({ type: z.literal("SKIP_BURN") }),

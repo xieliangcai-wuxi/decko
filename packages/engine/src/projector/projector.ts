@@ -69,6 +69,19 @@ function cloneShowdown(showdown: ShowdownSummary): ShowdownSummary {
   };
 }
 
+function evaluateHandCategoryName(cards: readonly CardInstance[]): string {
+  if (cards.length === 0) return "";
+  const evaluable =
+    cards.length <= 7
+      ? [...cards]
+      : [...cards].sort((left, right) => right.rank - left.rank).slice(0, 7);
+  try {
+    return evaluateHand(evaluable).categoryName;
+  } catch {
+    return "";
+  }
+}
+
 function toPublicPlayerView(player: ServerPlayerState, revealHand: boolean): PlayerPublicView {
   const visibleHand: Array<CardInstance | HiddenCard> = revealHand
     ? player.hand.map(cloneCard)
@@ -100,16 +113,18 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
   }
 
   const isShowdownPhase = state.phase === "SHOWDOWN" || state.phase === "GAME_OVER";
+  const communityCards = state.communityCards ?? [];
+  const handWithCommunity = [...selfPlayer.hand, ...communityCards];
   const selfPublicView = toPublicPlayerView(selfPlayer, true);
   const self: PlayerSelfView = {
     ...selfPublicView,
     hand: selfPlayer.hand.map(cloneCard),
     drawPileSorted: selfPlayer.deck.map(cloneCard).sort(compareDrawPileCards),
-    discardPile: [...selfPlayer.discard],
-    burnedCards: [...(selfPlayer.burnedCards ?? [])],
-    currentHandCategoryName:
-      selfPlayer.hand.length > 0 ? evaluateHand(selfPlayer.hand).categoryName : "",
-    lastFoldRewards: [...(selfPlayer.lastFoldRewards ?? [])],
+    discardPile: selfPlayer.discard.map(cloneCard),
+    burnedCards: (selfPlayer.burnedCards ?? []).map(cloneCard),
+    currentHandCategoryName: evaluateHandCategoryName(handWithCommunity),
+    lastFoldRewards: (selfPlayer.lastFoldRewards ?? []).map(cloneCard),
+    marketSubsidy: Math.max(0, Math.trunc(selfPlayer.marketSubsidy ?? 0)),
   };
   const opponents = state.players
     .filter((player) => player.playerId !== viewerId)
@@ -118,18 +133,22 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
   return {
     roomId: state.roomId,
     hostPlayerId: state.hostPlayerId,
+    config: state.config ? { ...state.config } : { holdemDlc: false },
     round: state.round,
     maxRounds: state.maxRounds,
     phase: state.phase,
+    bettingStreet: state.bettingStreet ?? "SINGLE",
     pot: state.pot,
     currentBlind: state.currentBlind,
     highestBet: state.highestBet,
     activePlayerId: state.activePlayerId,
     dealerSeatIndex: state.dealerSeatIndex,
+    communityCards: (state.communityCards ?? []).map((card) => ({ ...card })),
     self,
     opponents,
     marketCards: state.marketRow.map(cloneCard),
     marketJokers: state.jokerRow.map(cloneJoker),
+    activeWildCard: state.activeWildCard ? { ...state.activeWildCard } : null,
     showdown: state.showdown == null ? null : cloneShowdown(state.showdown),
   };
 }

@@ -10,6 +10,7 @@ export interface JokerCardProps {
   effectText: string;
   cost?: number;
   triggered?: boolean;
+  triggerBadge?: string | undefined;
   onClick?: (() => void) | undefined;
 }
 
@@ -74,43 +75,59 @@ export function JokerCard({
   effectText,
   cost,
   triggered = false,
+  triggerBadge,
   onClick,
 }: JokerCardProps) {
   const meta = TRIGGER_META[trigger];
   const Icon = meta.Icon;
-  const [artLoaded, setArtLoaded] = useState(false);
-  const [artFailed, setArtFailed] = useState(false);
-  const artSrc = defId && !artFailed ? `/art/jokers/${defId}.png` : null;
+  const [artState, setArtState] = useState<{
+    defId: string;
+    status: "loaded" | "failed";
+  } | null>(null);
+  const artDefId = defId ?? null;
+  const artFailed = artState?.defId === artDefId && artState.status === "failed";
+  const artLoaded = artState?.defId === artDefId && artState.status === "loaded";
+  const artSrc = artDefId !== null && !artFailed ? `/art/jokers/${artDefId}.png` : null;
 
   return (
     <button
       type="button"
+      tabIndex={onClick ? 0 : -1}
       onClick={onClick}
       title={`${name}（${meta.cn}）：${effectText}`}
       className={[
-        "group relative w-[158px] min-h-[208px] rounded-xl text-left select-none transition-all duration-300 focus:outline-none overflow-hidden",
+        "group relative w-[158px] min-h-[208px] rounded-xl text-left select-none transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e6c667] focus-visible:ring-offset-2 focus-visible:ring-offset-[#071e19]",
         "bg-gradient-to-b from-[#17211f] via-[#101817] to-[#0a100f]",
         "border border-[#d4af37]/50 shadow-[0_14px_28px_rgba(0,0,0,0.58)]",
         "hover:-translate-y-2 hover:border-[#e6c667]",
-        triggered ? "animate-joker-trigger border-[#e6c667]" : "",
+        triggered || triggerBadge ? "animate-balatro-pop border-[#ffe27a] z-30" : "",
         onClick ? "cursor-pointer" : "cursor-default",
       ].join(" ")}
     >
+      {triggerBadge && (
+        <span className="animate-balatro-badge pointer-events-none absolute -top-4 left-1/2 z-40 whitespace-nowrap px-2.5 py-1 rounded-xl bg-gradient-to-r from-[#2e7d6b] to-[#57c7aa] text-[#061814] font-mono-num text-xs font-extrabold shadow-[0_6px_18px_rgba(87,199,170,0.65)] border border-white/60">
+          {triggerBadge}
+        </span>
+      )}
       {/* Optional custom illustration background (drop PNG in public/art/jokers/<defId>.png) */}
       {artSrc && (
         <>
           <img
             src={artSrc}
-            alt={name}
-            onLoad={() => setArtLoaded(true)}
-            onError={() => setArtFailed(true)}
+            alt=""
+            onLoad={() => {
+              if (artDefId !== null) setArtState({ defId: artDefId, status: "loaded" });
+            }}
+            onError={() => {
+              if (artDefId !== null) setArtState({ defId: artDefId, status: "failed" });
+            }}
             className={[
-              "pointer-events-none absolute inset-0 w-full h-full object-cover transition-opacity duration-300",
+              "pointer-events-none absolute inset-0 w-full h-full rounded-[11px] object-cover transition-opacity duration-300",
               artLoaded ? "opacity-90 group-hover:scale-105 transition-transform" : "opacity-0",
             ].join(" ")}
           />
           {artLoaded && (
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/75 via-black/25 to-black/90" />
+            <div className="pointer-events-none absolute inset-0 rounded-[11px] bg-gradient-to-b from-black/75 via-black/25 to-black/90" />
           )}
         </>
       )}

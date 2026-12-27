@@ -14,6 +14,8 @@ import {
   createInitialMarketDeck,
   createStartingDeck,
 } from "../cards/catalog";
+import { createCommunityDeck, createHoldemStartingDeck } from "../dlc/holdem";
+import { drawWildCardForRound } from "../dlc/wild-rounds";
 import type { HandEvaluation } from "../eval/evaluator";
 import { compareHands, evaluateHand } from "../eval/evaluator";
 import type { HookModifierResult } from "../hooks/pipeline";
@@ -27,6 +29,10 @@ const DEFAULT_SEED = 1;
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 5;
 const STARTING_HAND_SIZE = 5;
+const HOLDEM_HOLE_CARD_COUNT = 3;
+const HOLDEM_KEEP_CARD_COUNT = 2;
+const HOLDEM_FLOP_CARD_COUNT = 3;
+const HOLDEM_RIVER_CARD_COUNT = 2;
 const MARKET_ROW_SIZE = 4;
 const JOKER_ROW_SIZE = 3;
 const LOAN_AMOUNT = 15;
@@ -57,6 +63,10 @@ export class EngineError extends Error {
     this.code = code;
     Object.setPrototypeOf(this, EngineError.prototype);
   }
+}
+
+function isHoldemDlc(state: EngineState): boolean {
+  return state.config?.holdemDlc === true;
 }
 
 function cloneCard(card: CardInstance): CardInstance {
@@ -100,6 +110,18 @@ function cloneEngineState(state: EngineState): DraftState {
     marketRow: state.marketRow.map(cloneCard),
     jokerRow: state.jokerRow.map(cloneJoker),
   };
+  if (state.config !== undefined) {
+    clone.config = { ...state.config };
+  }
+  if (state.bettingStreet !== undefined) {
+    clone.bettingStreet = state.bettingStreet;
+  }
+  if (state.communityDeck !== undefined) {
+    clone.communityDeck = state.communityDeck.map(cloneCard);
+  }
+  if (state.communityCards !== undefined) {
+    clone.communityCards = state.communityCards.map(cloneCard);
+  }
   if (state.showdown !== undefined) {
     clone.showdown = cloneShowdown(state.showdown);
   }
@@ -114,6 +136,9 @@ function cloneEngineState(state: EngineState): DraftState {
   }
   if (tracked.marketEligiblePlayerIds !== undefined) {
     clone.marketEligiblePlayerIds = [...tracked.marketEligiblePlayerIds];
+  }
+  if (state.activeWildCard !== undefined && state.activeWildCard !== null) {
+    clone.activeWildCard = { ...state.activeWildCard };
   }
   return clone;
 }
@@ -300,6 +325,17 @@ function evaluateForShowdown(hand: readonly CardInstance[]): HandEvaluation | nu
   }
 }
 
+function evaluateHoldemShowdown(
+  state: DraftState,
+  player: ServerPlayerState,
+): HandEvaluation | null {
+  try {
+    return evaluateHand([...player.hand, ...(state.communityCards ?? [])]);
+  } catch {
+    return null;
+  }
+}
+
 function blindForRound(round: number): number {
   if (round <= 4) return LOW_BLIND;
   if (round <= 8) return MID_BLIND;
@@ -315,10 +351,12 @@ export function createLobbyState(params: {
   return {
     roomId: params.roomId,
     hostPlayerId: params.hostPlayerId,
+    config: { holdemDlc: false },
     seed: params.seed ?? DEFAULT_SEED,
     round: 0,
     maxRounds: DEFAULT_MAX_ROUNDS,
     phase: "LOBBY",
+    bettingStreet: "SINGLE",
     pot: 0,
     currentBlind: 0,
     highestBet: 0,
@@ -332,6 +370,8 @@ export function createLobbyState(params: {
         isBot: false,
       }),
     ],
+    communityDeck: [],
+    communityCards: [],
     marketDeck: [],
     marketRow: [],
     jokerRow: [],
@@ -423,15 +463,20 @@ function rotateDealer(state: DraftState): void {
 function beginRound(state: DraftState, round: number, rng: SeededRng, events: DomainEvent[]): void {
   ensureTracking(state);
   if (round > 1) rotateDealer(state);
+  const holdemDlc = isHoldemDlc(state);
   state.round = round;
   state.currentBlind = blindForRound(round);
   state.phase = "DEAL";
+  state.bettingStreet = holdemDlc ? "FLOP" : "SINGLE";
   state.highestBet = 0;
   state.activePlayerId = null;
   state.actedPlayerIds = [];
   state.burnActedPlayerIds = [];
   state.marketActedPlayerIds = [];
   state.marketEligiblePlayerIds = [];
+  state.communityDeck = [];
+  state.communityCards = [];
+  state.activeWildCard = null;
   state.showdown = null;
 
   const players = orderedPlayers(state);
@@ -444,9 +489,29 @@ function beginRound(state: DraftState, round: number, rng: SeededRng, events: Do
     player.folded = false;
     player.burnedThisRound = false;
     player.lastFoldRewards = [];
+    player.marketSubsidy = 0;
   }
 
-  events.push({ type: "ROUND_STARTED", round, blind: state.currentBlind });
+  let houseBonus = round <= 4 ? 4 : round <= 8 ? 6 : 8;
+  if (state.config?.wildRounds === true) {
+    const wildCard = drawWildCardForRound(round, rng);
+    if (wildCard !== null) {
+      state.activeWildCard = wildCard;
+      events.push({ type: "WILD_ROUND_REVEALED", round, card: { ...wildCard } });
+      if (wildCard.id === "red-double-house") houseBonus += 6;
+      if (wildCard.id === "red-high-stakes") houseBonus += 4;
+      if (wildCard.id === "blue-jackpot-pot") houseBonus += 12;
+      if (wildCard.id === "blue-joker-dividend") {
+        for (const player of players) {
+          if (player.jokers.length > 0) {
+            player.chips += player.jokers.length * 2;
+          }
+        }
+      }
+    }
+  }
+  state.pot += houseBonus;
+  events.push({ type: "ROUND_STARTED", round, blind: state.currentBlind, houseBonus });
 
   for (const player of players) {
     const payment = Math.min(state.currentBlind, Math.max(0, player.chips));
@@ -457,16 +522,28 @@ function beginRound(state: DraftState, round: number, rng: SeededRng, events: Do
   }
 
   for (const player of players) {
-    const drawn = drawCardsForPlayer(player, STARTING_HAND_SIZE, rng);
+    const cardsToDraw = holdemDlc ? HOLDEM_HOLE_CARD_COUNT : STARTING_HAND_SIZE;
+    const drawn = drawCardsForPlayer(player, cardsToDraw, rng);
     events.push({ type: "CARD_DEALT", playerId: player.playerId, count: drawn });
     const modifiers = runHooks(state, player.playerId, "DEAL", rng, events);
     const extraDraw = getExtraDraw(modifiers);
-    if (extraDraw > 0) {
+    if (!holdemDlc && extraDraw > 0) {
       const extraDrawn = drawCardsForPlayer(player, extraDraw, rng);
       if (extraDrawn > 0) {
         events.push({ type: "CARD_DEALT", playerId: player.playerId, count: extraDrawn });
       }
     }
+  }
+
+  if (holdemDlc) {
+    const communityDeck = createCommunityDeck(rng, round);
+    state.communityCards = communityDeck.splice(0, HOLDEM_FLOP_CARD_COUNT);
+    state.communityDeck = communityDeck;
+    events.push({
+      type: "COMMUNITY_DEALT",
+      street: "FLOP",
+      count: HOLDEM_FLOP_CARD_COUNT,
+    });
   }
 
   state.phase = "BURN";
@@ -494,6 +571,7 @@ function handleStartGame(
   }
 
   const players = orderedPlayers(state);
+  const holdemDlc = isHoldemDlc(state);
   state.players = players;
   state.round = 1;
   state.phase = "DEAL";
@@ -509,7 +587,10 @@ function handleStartGame(
     player.folded = false;
     player.burnedThisRound = false;
     player.hasLoan = false;
-    player.deck = shuffleWithRng(createStartingDeck(player.playerId), rng);
+    player.deck = shuffleWithRng(
+      holdemDlc ? createHoldemStartingDeck(player.playerId) : createStartingDeck(player.playerId),
+      rng,
+    );
     player.hand = [];
     player.discard = [];
     player.burnedCards = [];
@@ -531,16 +612,41 @@ function isBurnDecisionDone(state: DraftState, playerId: string): boolean {
   return state.players.some((player) => player.playerId === playerId && player.burnedThisRound);
 }
 
-function beginBetting(state: DraftState): void {
+function advanceAfterBettingStreet(state: DraftState, events: DomainEvent[]): void {
+  if (isHoldemDlc(state) && state.bettingStreet === "FLOP") {
+    advanceHoldemToRiver(state, events);
+    return;
+  }
+  resolveShowdown(state, events);
+}
+
+function beginBetting(state: DraftState, events: DomainEvent[]): void {
   state.phase = "BETTING";
   state.highestBet = 0;
   state.actedPlayerIds = [];
   for (const player of state.players) player.currentBet = 0;
-  const first = firstPlayerAfterDealer(state, (player) => !player.folded);
+  const first = firstPlayerAfterDealer(state, (player) => !player.folded && player.chips > 0);
   state.activePlayerId = first?.playerId ?? null;
+  if (first === undefined) {
+    advanceAfterBettingStreet(state, events);
+  }
 }
 
-function completeBurnDecision(state: DraftState, actorId: string): void {
+function advanceHoldemToRiver(state: DraftState, events: DomainEvent[]): void {
+  const communityDeck = state.communityDeck ?? [];
+  const revealed = communityDeck.splice(0, HOLDEM_RIVER_CARD_COUNT);
+  state.communityDeck = communityDeck;
+  state.communityCards = [...(state.communityCards ?? []), ...revealed];
+  state.bettingStreet = "RIVER";
+  events.push({
+    type: "COMMUNITY_DEALT",
+    street: "RIVER",
+    count: revealed.length,
+  });
+  beginBetting(state, events);
+}
+
+function completeBurnDecision(state: DraftState, actorId: string, events: DomainEvent[]): void {
   markActed(state, "burnActedPlayerIds", actorId);
   const next = findNextPlayer(
     state,
@@ -551,7 +657,7 @@ function completeBurnDecision(state: DraftState, actorId: string): void {
     state.activePlayerId = next.playerId;
     return;
   }
-  beginBetting(state);
+  beginBetting(state, events);
 }
 
 function handleBurnCard(
@@ -587,31 +693,83 @@ function handleBurnCard(
   player.burnedCards = burnedCards;
   events.push({ type: "CARD_BURNED", playerId: actorId, cardInstanceId });
   const modifiers = runHooks(state, actorId, "BURN", rng, events);
-  const drawn = drawCardsForPlayer(player, 1 + getExtraDraw(modifiers), rng);
-  if (drawn > 0) {
-    events.push({ type: "CARD_DEALT", playerId: actorId, count: drawn });
+  if (!isHoldemDlc(state)) {
+    const drawn = drawCardsForPlayer(player, 1 + getExtraDraw(modifiers), rng);
+    if (drawn > 0) {
+      events.push({ type: "CARD_DEALT", playerId: actorId, count: drawn });
+    }
   }
   player.burnedThisRound = true;
-  completeBurnDecision(state, actorId);
+  if (state.activeWildCard?.id === "red-rich-burn") {
+    player.chips += 4;
+  } else if (state.activeWildCard?.id === "blue-burn-jackpot") {
+    player.chips += 6;
+    state.pot += 4;
+  }
+  completeBurnDecision(state, actorId, events);
 }
 
-function handleSkipBurn(state: DraftState, actorId: string): void {
-  requireActivePlayer(state, actorId, "BURN");
+function handleDiscardCard(
+  state: DraftState,
+  actorId: string,
+  cardInstanceId: string,
+  events: DomainEvent[],
+): void {
+  const player = requireActivePlayer(state, actorId, "BURN");
+  if (!isHoldemDlc(state)) {
+    throw new EngineError(
+      "INVALID_INTENT",
+      "DISCARD_CARD is only available when the Hold'em DLC is enabled.",
+    );
+  }
   if (isBurnDecisionDone(state, actorId)) {
     throw new EngineError(
       "ALREADY_ACTED",
       `Player "${actorId}" has already finished the burn step this round.`,
     );
   }
-  completeBurnDecision(state, actorId);
+  const cardIndex = player.hand.findIndex((card) => card.instanceId === cardInstanceId);
+  if (cardIndex === -1) {
+    throw new EngineError(
+      "CARD_NOT_IN_HAND",
+      `Card "${cardInstanceId}" is not in player "${actorId}"'s hand.`,
+    );
+  }
+  const [discardedCard] = player.hand.splice(cardIndex, 1);
+  if (discardedCard === undefined) {
+    throw new EngineError(
+      "CARD_NOT_IN_HAND",
+      `Card "${cardInstanceId}" is not in player "${actorId}"'s hand.`,
+    );
+  }
+  player.discard.push(discardedCard);
+  events.push({ type: "CARD_DISCARDED", playerId: actorId, cardInstanceId });
+  completeBurnDecision(state, actorId, events);
+}
+
+function handleSkipBurn(state: DraftState, actorId: string, events: DomainEvent[]): void {
+  const player = requireActivePlayer(state, actorId, "BURN");
+  if (isHoldemDlc(state) && player.hand.length > HOLDEM_KEEP_CARD_COUNT) {
+    throw new EngineError("MUST_REDUCE_HAND", "德州模式下必须烧毁或弃置 1 张底牌，保留 2 张底牌。");
+  }
+  if (isBurnDecisionDone(state, actorId)) {
+    throw new EngineError(
+      "ALREADY_ACTED",
+      `Player "${actorId}" has already finished the burn step this round.`,
+    );
+  }
+  completeBurnDecision(state, actorId, events);
 }
 
 function resolveShowdown(state: DraftState, events: DomainEvent[]): void {
   const active = orderedPlayers(state).filter((player) => !player.folded);
   const evaluated: Array<{ player: ServerPlayerState; evaluation: HandEvaluation }> = [];
   const evaluationsByPlayerId = new Map<string, HandEvaluation>();
+  const holdemDlc = isHoldemDlc(state);
   for (const player of active) {
-    const evaluation = evaluateForShowdown(player.hand);
+    const evaluation = holdemDlc
+      ? evaluateHoldemShowdown(state, player)
+      : evaluateForShowdown(player.hand);
     if (evaluation !== null) {
       evaluated.push({ player, evaluation });
       evaluationsByPlayerId.set(player.playerId, evaluation);
@@ -642,6 +800,21 @@ function resolveShowdown(state: DraftState, events: DomainEvent[]): void {
       remainder -= 1;
     }
     winner.chips += payout;
+    const wildId = state.activeWildCard?.id;
+    const winnerCards = [...winner.hand, ...(state.communityCards ?? [])];
+    if (
+      wildId === "red-flush-fever" &&
+      winnerCards.filter((c) => c.suit === "hearts").length >= 2
+    ) {
+      winner.chips += 6;
+    } else if (
+      wildId === "blue-pair-bounty" &&
+      (evaluationsByPlayerId.get(winner.playerId)?.category ?? 0) >= 2
+    ) {
+      winner.chips += 10;
+    } else if (wildId === "blue-spade-crown" && winnerCards.some((c) => c.suit === "spades")) {
+      winner.chips += 8;
+    }
   }
   state.pot = 0;
 
@@ -670,9 +843,21 @@ function resolveShowdown(state: DraftState, events: DomainEvent[]): void {
   const eligibleIds = eligible.map((player) => player.playerId);
   state.marketEligiblePlayerIds = eligibleIds;
 
+  for (const player of state.players) {
+    if (eligibleIds.includes(player.playerId)) {
+      const cat = evaluationsByPlayerId.get(player.playerId)?.category ?? 0;
+      player.marketSubsidy = cat >= 3 ? 5 : cat === 2 ? 4 : cat === 1 ? 3 : 2;
+    } else {
+      player.marketSubsidy = 0;
+    }
+  }
+
   state.phase = "SHOWDOWN";
   const ordered = orderedPlayers(state);
-  const nextActor = ordered.find((player) => !player.isBot && player.connected) ?? ordered[0];
+  const nextActor =
+    ordered.find((player) => !player.isBot && player.connected) ??
+    ordered.find((player) => player.isBot) ??
+    ordered[0];
   state.activePlayerId = nextActor?.playerId ?? null;
 }
 
@@ -718,6 +903,10 @@ function handleContinueShowdown(
 }
 
 function finishOrAdvanceRound(state: DraftState, rng: SeededRng, events: DomainEvent[]): void {
+  if (state.config?.earlyWin60 === true && state.players.some((player) => player.chips >= 60)) {
+    finishGame(state, events);
+    return;
+  }
   if (state.round < state.maxRounds) {
     beginRound(state, state.round + 1, rng, events);
     return;
@@ -727,7 +916,8 @@ function finishOrAdvanceRound(state: DraftState, rng: SeededRng, events: DomainE
 
 function finishGame(state: DraftState, events: DomainEvent[]): void {
   for (const player of state.players) {
-    if (player.hasLoan) player.chips -= LOAN_REPAYMENT;
+    const repayment = player.hasLoan ? LOAN_REPAYMENT : 0;
+    player.chips = Math.max(0, player.chips - repayment);
   }
   state.phase = "GAME_OVER";
   state.activePlayerId = null;
@@ -767,7 +957,7 @@ function finishBettingAction(
       player.chips <= 0 || (acted.has(player.playerId) && player.currentBet >= state.highestBet),
   );
   if (complete) {
-    resolveShowdown(state, events);
+    advanceAfterBettingStreet(state, events);
     return;
   }
   const next = findNextPlayer(
@@ -776,7 +966,7 @@ function finishBettingAction(
     (player) => !player.folded && player.chips > 0 && !acted.has(player.playerId),
   );
   if (next === undefined) {
-    resolveShowdown(state, events);
+    advanceAfterBettingStreet(state, events);
     return;
   }
   state.activePlayerId = next.playerId;
@@ -833,6 +1023,8 @@ function handleRaise(
   player.currentBet = nextHighest;
   state.highestBet = nextHighest;
   state.pot += cost;
+  if (state.activeWildCard?.id === "red-high-stakes") state.pot += 2;
+  if (state.activeWildCard?.id === "blue-high-roller") state.pot += 3;
   events.push({ type: "BET_PLACED", playerId: actorId, amount: cost, isRaise: true });
   state.actedPlayerIds = [actorId];
   finishBettingAction(state, actorId, rng, events);
@@ -848,7 +1040,15 @@ function handleFold(
   player.folded = true;
   events.push({ type: "PLAYER_FOLDED", playerId: actorId });
   const modifiers = runHooks(state, actorId, "FOLD", rng, events);
-  player.lastFoldRewards = drawMarketCardsToDiscard(state, player, 1 + getExtraDraw(modifiers));
+  const wildFoldExtra = state.activeWildCard?.id === "red-double-fold-card" ? 1 : 0;
+  if (state.activeWildCard?.id === "red-fold-windfall") {
+    player.chips += 4;
+  }
+  player.lastFoldRewards = drawMarketCardsToDiscard(
+    state,
+    player,
+    1 + getExtraDraw(modifiers) + wildFoldExtra,
+  );
   markActed(state, "actedPlayerIds", actorId);
   finishBettingAction(state, actorId, rng, events);
 }
@@ -1011,7 +1211,14 @@ function handleBuyCard(
 
   const modifiers = runHooks(state, actorId, "BUY", rng, events);
   const discount = getDiscount(modifiers, "buyDiscount");
-  const cost = Math.max(0, baseCost - discount);
+  const subsidy = Math.max(0, Math.trunc(player.marketSubsidy ?? 0));
+  const wildDiscount =
+    state.activeWildCard?.id === "red-free-market"
+      ? 3
+      : state.activeWildCard?.id === "blue-market-spree"
+        ? 5
+        : 0;
+  const cost = Math.max(0, baseCost - discount - subsidy - wildDiscount);
   if (player.chips < cost) {
     throw new EngineError(
       "INSUFFICIENT_CHIPS",
@@ -1048,6 +1255,32 @@ function handleSkipBuy(
   advanceMarket(state, actorId, rng, events);
 }
 
+function handleSetRoomConfig(
+  state: DraftState,
+  actorId: string,
+  patch: {
+    holdemDlc?: boolean | undefined;
+    earlyWin60?: boolean | undefined;
+    wildRounds?: boolean | undefined;
+  },
+): void {
+  if (state.phase !== "LOBBY") {
+    throw new EngineError(
+      "INVALID_PHASE",
+      "Room configuration can only be changed during the LOBBY phase.",
+    );
+  }
+  if (actorId !== state.hostPlayerId) {
+    throw new EngineError("NOT_HOST", "Only the room host can change the room configuration.");
+  }
+  const current = state.config ?? { holdemDlc: false };
+  state.config = {
+    holdemDlc: patch.holdemDlc ?? current.holdemDlc,
+    earlyWin60: patch.earlyWin60 ?? current.earlyWin60 ?? false,
+    wildRounds: patch.wildRounds ?? current.wildRounds ?? false,
+  };
+}
+
 export function reduceEngineAction(
   state: EngineState,
   actorId: string,
@@ -1059,14 +1292,24 @@ export function reduceEngineAction(
   const events: DomainEvent[] = [];
 
   switch (intent.type) {
+    case "SET_ROOM_CONFIG":
+      handleSetRoomConfig(draft, actorId, {
+        holdemDlc: intent.holdemDlc,
+        earlyWin60: intent.earlyWin60,
+        wildRounds: intent.wildRounds,
+      });
+      break;
     case "START_GAME":
       handleStartGame(draft, actorId, rng, events);
       break;
     case "BURN_CARD":
       handleBurnCard(draft, actorId, intent.cardInstanceId, rng, events);
       break;
+    case "DISCARD_CARD":
+      handleDiscardCard(draft, actorId, intent.cardInstanceId, events);
+      break;
     case "SKIP_BURN":
-      handleSkipBurn(draft, actorId);
+      handleSkipBurn(draft, actorId, events);
       break;
     case "CALL":
       handleCall(draft, actorId, rng, events);

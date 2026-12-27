@@ -1,5 +1,5 @@
 import { Flame, Layers, Palette, RotateCcw, ShoppingBag, Sparkles, Users, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { JokerCard, type JokerTriggerType } from "../design-system/JokerCard";
 import { PlayingCard } from "../design-system/PlayingCard";
 import { ChipStack, PokerChip } from "../design-system/PokerChip";
@@ -161,14 +161,26 @@ export function ShowcaseApp() {
     { id: 2, text: "陈墨 加注至 6₵" },
     { id: 1, text: "林岚 跟注 6₵" },
   ]);
+  const burnTimerRef = useRef<number | null>(null);
+  const triggerFrameRef = useRef<number | null>(null);
+  const effectiveRaiseAmount = Math.min(Math.max(6, raiseAmount), Math.max(6, myChips));
+
+  useEffect(() => {
+    return () => {
+      if (burnTimerRef.current !== null) window.clearTimeout(burnTimerRef.current);
+      if (triggerFrameRef.current !== null) window.cancelAnimationFrame(triggerFrameRef.current);
+    };
+  }, []);
 
   const pushLog = (msg: string) => {
     setEventLog((prev) => [{ id: Date.now() + Math.random(), text: msg }, ...prev].slice(0, 4));
   };
 
   const triggerJoker = (id: string, name: string) => {
+    if (triggerFrameRef.current !== null) window.cancelAnimationFrame(triggerFrameRef.current);
     setTriggeredJokerId(null);
-    requestAnimationFrame(() => {
+    triggerFrameRef.current = window.requestAnimationFrame(() => {
+      triggerFrameRef.current = null;
       setTriggeredJokerId(id);
       pushLog(`小丑触发 · 「${name}」生效`);
     });
@@ -176,40 +188,56 @@ export function ShowcaseApp() {
 
   const handleBurn = () => {
     if (!selectedId || burningId) return;
-    const card = hand.find((c) => c.id === selectedId);
+    const burnId = selectedId;
+    const card = hand.find((c) => c.id === burnId);
     if (!card) return;
-    setBurningId(selectedId);
+    setBurningId(burnId);
     triggerJoker("j4", "余烬炼金术");
-    setTimeout(() => {
-      setHand((prev) => prev.filter((c) => c.id !== selectedId));
-      setSelectedId(null);
-      setBurningId(null);
+    if (burnTimerRef.current !== null) window.clearTimeout(burnTimerRef.current);
+    burnTimerRef.current = window.setTimeout(() => {
+      burnTimerRef.current = null;
+      setHand((prev) => prev.filter((c) => c.id !== burnId));
+      setSelectedId((current) => (current === burnId ? null : current));
+      setBurningId((current) => (current === burnId ? null : current));
       setMyChips((c) => c + 4);
       pushLog("已烧毁卡牌 · 余烬炼金术返还 +4₵");
     }, 520);
   };
 
   const handleCall = () => {
-    if (myChips < 6) return;
-    setMyChips((c) => c - 4);
+    if (myChips < 4) return;
+    setMyChips((c) => Math.max(0, c - 4));
     setPot((p) => p + 6);
     triggerJoker("j3", "冷静跟注者");
     pushLog("你选择跟注 · 冷静跟注者减免 2₵（实付 4₵）");
   };
 
   const handleRaise = () => {
-    if (myChips < raiseAmount) return;
-    setMyChips((c) => c - raiseAmount + 3);
-    setPot((p) => p + raiseAmount);
+    if (myChips < effectiveRaiseAmount) return;
+    setMyChips((c) => c - effectiveRaiseAmount + 3);
+    setPot((p) => p + effectiveRaiseAmount);
     triggerJoker("j2", "红丝绒加码");
-    pushLog(`你加注至 ${raiseAmount}₵ · 红丝绒加码返利 +3₵`);
+    pushLog(`你加注至 ${effectiveRaiseAmount}₵ · 红丝绒加码返利 +3₵`);
   };
 
   const handleReset = () => {
+    if (burnTimerRef.current !== null) {
+      window.clearTimeout(burnTimerRef.current);
+      burnTimerRef.current = null;
+    }
+    if (triggerFrameRef.current !== null) {
+      window.cancelAnimationFrame(triggerFrameRef.current);
+      triggerFrameRef.current = null;
+    }
     setHand(INITIAL_HAND);
     setSelectedId("c2");
+    setBurningId(null);
+    setTriggeredJokerId(null);
     setPot(24);
     setMyChips(42);
+    setRaiseAmount(8);
+    setFlipDemo(false);
+    setMarketOpen(false);
     setEventLog([{ id: Date.now(), text: "牌局预览已重置 · 第 5 轮下注阶段" }]);
   };
 
@@ -289,6 +317,7 @@ export function ShowcaseApp() {
             type="button"
             onClick={handleReset}
             title="重置交互演示"
+            aria-label="重置交互演示"
             className="p-2 rounded-full border border-white/15 text-[#c8d2cd] hover:text-[#e6c667] hover:border-[#d4af37]/50 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
@@ -450,13 +479,15 @@ export function ShowcaseApp() {
               <div className="rounded-xl bg-black/30 border border-white/5 px-3 py-2.5">
                 <div className="flex items-center justify-between text-xs mb-1.5">
                   <span className="text-[#b6c2bd]">加注额度</span>
-                  <span className="font-mono-num font-bold text-[#f7f3e9]">{raiseAmount} ₵</span>
+                  <span className="font-mono-num font-bold text-[#f7f3e9]">
+                    {effectiveRaiseAmount} ₵
+                  </span>
                 </div>
                 <input
                   type="range"
                   min={6}
                   max={Math.max(6, myChips)}
-                  value={raiseAmount}
+                  value={effectiveRaiseAmount}
                   onChange={(e) => setRaiseAmount(Number(e.target.value))}
                   className="w-full accent-[#d4af37] cursor-pointer"
                 />
@@ -476,7 +507,7 @@ export function ShowcaseApp() {
                   onClick={handleRaise}
                   className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#b8922b] to-[#d4af37] hover:brightness-110 text-sm font-bold text-[#14171a] transition-all cursor-pointer"
                 >
-                  加注 {raiseAmount}₵
+                  加注 {effectiveRaiseAmount}₵
                 </button>
                 <button
                   type="button"
@@ -587,7 +618,10 @@ export function ShowcaseApp() {
 
       {/* Market Preview Modal */}
       {marketOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          aria-label="地下牌市预览"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-3xl rounded-3xl bg-gradient-to-b from-[#102e26] to-[#081b16] border border-[#d4af37]/50 p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div>
@@ -601,6 +635,7 @@ export function ShowcaseApp() {
               <button
                 type="button"
                 onClick={() => setMarketOpen(false)}
+                aria-label="关闭商店预览"
                 className="p-2 rounded-full hover:bg-white/10 text-[#c8d2cd] cursor-pointer"
               >
                 <X className="w-5 h-5" />
