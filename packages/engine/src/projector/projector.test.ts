@@ -4,18 +4,24 @@ import type {
   PlayerPublicView,
   PlayerView,
   RoundPhase,
+  ShowdownSummary,
 } from "@decko/shared";
 import { describe, expect, it } from "vitest";
 import type { EngineState, ServerPlayerState } from "../index";
 import { projectPlayerView } from "./projector";
 
-function makeCard(instanceId: string, rank: CardInstance["rank"]): CardInstance {
+function makeCard(
+  instanceId: string,
+  rank: CardInstance["rank"],
+  suit: CardInstance["suit"] = "spades",
+  kind: CardInstance["kind"] = "starting",
+): CardInstance {
   return {
     instanceId,
     defId: `definition-${instanceId}`,
     rank,
-    suit: "spades",
-    kind: "starting",
+    suit,
+    kind,
   };
 }
 
@@ -177,7 +183,10 @@ describe("projectPlayerView", () => {
     expect(view).not.toHaveProperty("marketDeck");
     expect(view.self).not.toHaveProperty("deck");
     expect(JSON.stringify(view)).not.toContain("market-deck-secret");
-    expect(JSON.stringify(view)).not.toContain("viewer-deck-secret");
+    expect(JSON.stringify(view)).not.toContain("opponent-open-deck-secret");
+    expect(view.self.drawPileSorted.map((entry) => entry.instanceId)).toEqual([
+      "viewer-deck-secret",
+    ]);
   });
 
   it("hides all opponent cards in every pre-showdown phase", () => {
@@ -281,5 +290,164 @@ describe("projectPlayerView", () => {
 
   it("rejects an unknown viewer", () => {
     expect(() => projectPlayerView(makeState(), "unknown-player")).toThrow(/not a player/);
+  });
+
+  it("sorts the self draw pile deterministically without leaking draw order", () => {
+    const deck = [
+      makeCard("diamonds-five", 5, "diamonds"),
+      makeCard("wild-second", 0, "wild", "wildcard"),
+      makeCard("spades-ten-b", 10, "spades"),
+      makeCard("hearts-ten", 10, "hearts"),
+      makeCard("clubs-ten", 10, "clubs"),
+      makeCard("spades-ten-a", 10, "spades"),
+      makeCard("wild-first", 0, "wild", "wildcard"),
+      makeCard("diamonds-ace", 14, "diamonds"),
+    ];
+    const originalOrder = deck.map((card) => card.instanceId);
+    const buildView = (orderedDeck: CardInstance[]): PlayerView => {
+      const base = makeState();
+      return projectPlayerView(
+        makeState({
+          players: base.players.map((player) =>
+            player.playerId === "viewer" ? { ...player, deck: orderedDeck } : player,
+          ),
+        }),
+        "viewer",
+      );
+    };
+
+    const forward = buildView(deck);
+    const reversed = buildView([...deck].reverse());
+    const expectedOrder = [
+      "wild-first",
+      "wild-second",
+      "diamonds-ace",
+      "spades-ten-a",
+      "spades-ten-b",
+      "hearts-ten",
+      "clubs-ten",
+      "diamonds-five",
+    ];
+
+    expect(forward.self.drawPileSorted.map((card) => card.instanceId)).toEqual(expectedOrder);
+    expect(reversed.self.drawPileSorted.map((card) => card.instanceId)).toEqual(expectedOrder);
+    expect(forward.self.drawPileSorted).toEqual(reversed.self.drawPileSorted);
+    expect(deck.map((card) => card.instanceId)).toEqual(originalOrder);
+
+    const projectedWild = forward.self.drawPileSorted.find(
+      (card) => card.instanceId === "wild-first",
+    );
+    const sourceWild = deck.find((card) => card.instanceId === "wild-first");
+    if (projectedWild === undefined || sourceWild === undefined) {
+      throw new Error("Expected the wild card to be projected");
+    }
+    projectedWild.rank = 2;
+    expect(sourceWild.rank).toBe(0);
+  });
+
+  it("maps self private piles, fold rewards, live hand category, and showdown", () => {
+    const viewerHand = [
+      makeCard("viewer-pair-a", 14, "spades"),
+      makeCard("viewer-pair-b", 14, "hearts"),
+    ];
+    const burnedCards = [makeCard("viewer-burned-1", 9, "clubs")];
+    const lastFoldRewards = [makeCard("viewer-fold-reward-1", 7, "diamonds")];
+    const viewerDiscard = [makeCard("viewer-discard-private", 3, "clubs")];
+    const showdown: ShowdownSummary = {
+      round: 3,
+      potAwarded: 45,
+      winnerIds: ["viewer"],
+      entries: [
+        {
+          playerId: "viewer",
+          displayName: "Viewer",
+          handCategoryName: "One Pair",
+          isWinner: true,
+          revealedHand: [
+            makeCard("viewer-showdown-a", 14, "spades"),
+            makeCard("viewer-showdown-b", 14, "hearts"),
+          ],
+        },
+        {
+          playerId: "opponent-open",
+          displayName: "Open Opponent",
+          handCategoryName: "High Card",
+          isWinner: false,
+          revealedHand: [makeCard("opponent-showdown-a", 12, "spades")],
+        },
+      ],
+      wonByFold: false,
+    };
+    const base = makeState({ phase: "SHOWDOWN", showdown });
+    const state = makeState({
+      phase: "SHOWDOWN",
+      showdown,
+      players: base.players.map((player) =>
+        player.playerId === "viewer"
+          ? {
+              ...player,
+              hand: viewerHand,
+              discard: viewerDiscard,
+              burnedCards,
+              lastFoldRewards,
+            }
+          : player,
+      ),
+    });
+    const view = projectPlayerView(state, "viewer");
+
+    expect(view.self.hand.map((card) => card.instanceId)).toEqual([
+      "viewer-pair-a",
+      "viewer-pair-b",
+    ]);
+    expect(view.self.currentHandCategoryName).toBe("One Pair");
+    expect(view.self.discardPile).toEqual(viewerDiscard);
+    expect(view.self.discardPile).not.toBe(viewerDiscard);
+    expect(view.self.burnedCards).toEqual(burnedCards);
+    expect(view.self.burnedCards).not.toBe(burnedCards);
+    expect(view.self.lastFoldRewards).toEqual(lastFoldRewards);
+    expect(view.self.lastFoldRewards).not.toBe(lastFoldRewards);
+    expect(view.showdown).toEqual(showdown);
+    expect(view.showdown).not.toBe(showdown);
+    expect(view.showdown?.entries).not.toBe(showdown.entries);
+    expect(view.showdown?.winnerIds).not.toBe(showdown.winnerIds);
+    expect(view.showdown?.entries[0]?.revealedHand).not.toBe(showdown.entries[0]?.revealedHand);
+    expect(view.showdown?.entries[0]?.revealedHand[0]).not.toBe(
+      showdown.entries[0]?.revealedHand[0],
+    );
+
+    for (const opponent of view.opponents) {
+      expect(opponent).not.toHaveProperty("drawPileSorted");
+      expect(opponent).not.toHaveProperty("discardPile");
+      expect(opponent).not.toHaveProperty("burnedCards");
+      expect(opponent).not.toHaveProperty("lastFoldRewards");
+      expect(opponent).not.toHaveProperty("currentHandCategoryName");
+    }
+
+    const opponentSerialized = JSON.stringify(projectPlayerView(state, "opponent-open"));
+    for (const privateId of [
+      "viewer-discard-private",
+      "viewer-burned-1",
+      "viewer-fold-reward-1",
+      "viewer-deck-secret",
+    ]) {
+      expect(opponentSerialized).not.toContain(privateId);
+    }
+  });
+
+  it("uses an empty category name for an empty hand and null showdown by default", () => {
+    const base = makeState();
+    const view = projectPlayerView(
+      makeState({
+        players: base.players.map((player) =>
+          player.playerId === "viewer" ? { ...player, hand: [] } : player,
+        ),
+      }),
+      "viewer",
+    );
+
+    expect(view.self.hand).toEqual([]);
+    expect(view.self.currentHandCategoryName).toBe("");
+    expect(view.showdown).toBeNull();
   });
 });

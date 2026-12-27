@@ -57,8 +57,33 @@ export interface PlayerPublicView {
   jokers: JokerInstance[];
 }
 
+export interface ShowdownPlayerEntry {
+  playerId: string;
+  displayName: string;
+  handCategoryName: string;
+  isWinner: boolean;
+  revealedHand: CardInstance[];
+}
+
+export interface ShowdownSummary {
+  round: number;
+  potAwarded: number;
+  winnerIds: string[];
+  entries: ShowdownPlayerEntry[];
+  /** True when everyone else folded and the sole survivor won without card comparison. */
+  wonByFold: boolean;
+}
+
 export interface PlayerSelfView extends PlayerPublicView {
   hand: CardInstance[];
+  /** Remaining draw pile sorted by rank/suit (NEVER reveals actual draw order). */
+  drawPileSorted: CardInstance[];
+  discardPile: CardInstance[];
+  burnedCards: CardInstance[];
+  /** Live evaluated Chinese poker hand category for current hand (e.g. "两对"). */
+  currentHandCategoryName: string;
+  /** Market card(s) granted to this player when they last folded (private to self). */
+  lastFoldRewards: CardInstance[];
 }
 
 export interface PlayerView {
@@ -76,6 +101,7 @@ export interface PlayerView {
   opponents: PlayerPublicView[];
   marketCards: CardInstance[];
   marketJokers: JokerInstance[];
+  showdown: ShowdownSummary | null;
 }
 
 export type DomainEvent =

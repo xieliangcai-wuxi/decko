@@ -5,7 +5,9 @@ import type {
   PlayerPublicView,
   PlayerSelfView,
   PlayerView,
+  ShowdownSummary,
 } from "@decko/shared";
+import { evaluateHand } from "../eval/evaluator.js";
 import type { EngineState, ServerPlayerState } from "../index";
 
 function cloneCard(card: CardInstance): CardInstance {
@@ -14,6 +16,57 @@ function cloneCard(card: CardInstance): CardInstance {
 
 function cloneJoker(joker: JokerInstance): JokerInstance {
   return { ...joker };
+}
+
+const SUIT_DRAW_ORDER: Record<CardInstance["suit"], number> = {
+  wild: 5,
+  spades: 4,
+  hearts: 3,
+  clubs: 2,
+  diamonds: 1,
+};
+
+function drawSortRank(card: CardInstance): number {
+  if (card.suit === "wild" || card.kind === "wildcard" || card.rank === 0) {
+    return 99;
+  }
+  return card.rank;
+}
+
+function compareDrawPileCards(left: CardInstance, right: CardInstance): number {
+  const rankDifference = drawSortRank(right) - drawSortRank(left);
+  if (rankDifference !== 0) {
+    return rankDifference;
+  }
+
+  const suitDifference = SUIT_DRAW_ORDER[right.suit] - SUIT_DRAW_ORDER[left.suit];
+  if (suitDifference !== 0) {
+    return suitDifference;
+  }
+
+  if (left.instanceId < right.instanceId) {
+    return -1;
+  }
+  if (left.instanceId > right.instanceId) {
+    return 1;
+  }
+  return 0;
+}
+
+function cloneShowdown(showdown: ShowdownSummary): ShowdownSummary {
+  return {
+    round: showdown.round,
+    potAwarded: showdown.potAwarded,
+    winnerIds: [...showdown.winnerIds],
+    entries: showdown.entries.map((entry) => ({
+      playerId: entry.playerId,
+      displayName: entry.displayName,
+      handCategoryName: entry.handCategoryName,
+      isWinner: entry.isWinner,
+      revealedHand: entry.revealedHand.map(cloneCard),
+    })),
+    wonByFold: showdown.wonByFold,
+  };
 }
 
 function toPublicPlayerView(player: ServerPlayerState, revealHand: boolean): PlayerPublicView {
@@ -51,6 +104,12 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
   const self: PlayerSelfView = {
     ...selfPublicView,
     hand: selfPlayer.hand.map(cloneCard),
+    drawPileSorted: selfPlayer.deck.map(cloneCard).sort(compareDrawPileCards),
+    discardPile: [...selfPlayer.discard],
+    burnedCards: [...(selfPlayer.burnedCards ?? [])],
+    currentHandCategoryName:
+      selfPlayer.hand.length > 0 ? evaluateHand(selfPlayer.hand).categoryName : "",
+    lastFoldRewards: [...(selfPlayer.lastFoldRewards ?? [])],
   };
   const opponents = state.players
     .filter((player) => player.playerId !== viewerId)
@@ -71,5 +130,6 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
     opponents,
     marketCards: state.marketRow.map(cloneCard),
     marketJokers: state.jokerRow.map(cloneJoker),
+    showdown: state.showdown == null ? null : cloneShowdown(state.showdown),
   };
 }

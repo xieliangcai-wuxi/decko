@@ -11,6 +11,7 @@ import {
   chooseBotIntent,
   createLobbyState,
   createSeededRng,
+  evaluateHand,
   reduceEngineAction,
   removePlayerFromLobby,
   setPlayerConnected,
@@ -148,6 +149,12 @@ function playAllChecks(state: EngineState, rng: SeededRng): EngineState {
   return current;
 }
 
+function continueShowdown(state: EngineState, rng: SeededRng, actorId?: string): EngineState {
+  const actor = actorId ?? state.activePlayerId;
+  if (actor === null) throw new Error("No active player during SHOWDOWN");
+  return reduceEngineAction(state, actor, { type: "CONTINUE_SHOWDOWN" }, rng).nextState;
+}
+
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object") {
     for (const child of Object.values(value as Record<string, unknown>)) {
@@ -162,6 +169,7 @@ interface BotGameRecord {
   intents: Array<ClientIntent["type"]>;
   events: DomainEvent[];
   startedRounds: Array<{ round: number; blind: number }>;
+  showdownRounds: number[];
   state: EngineState;
   steps: number;
 }
@@ -177,11 +185,13 @@ function playBotGame(seed: number, playerCount = 4): BotGameRecord {
   let state = startResult.nextState;
   const events: DomainEvent[] = [...startResult.events];
   const intents: Array<ClientIntent["type"]> = [];
+  const showdownRounds: number[] = [];
   let steps = 0;
 
   while (state.phase !== "GAME_OVER") {
     steps += 1;
     if (steps > 50_000) throw new Error("Bot game exceeded its action budget");
+    if (state.phase === "SHOWDOWN") showdownRounds.push(state.round);
     const actorId = state.activePlayerId;
     if (actorId === null) {
       throw new Error(`No active player during ${state.phase} in round ${state.round}`);
@@ -203,7 +213,7 @@ function playBotGame(seed: number, playerCount = 4): BotGameRecord {
     }
   }
 
-  return { intents, events, startedRounds, state, steps };
+  return { intents, events, startedRounds, showdownRounds, state, steps };
 }
 
 describe("lobby helpers", () => {
@@ -229,6 +239,7 @@ describe("lobby helpers", () => {
     expect(state.marketDeck).toEqual([]);
     expect(state.marketRow).toEqual([]);
     expect(state.jokerRow).toEqual([]);
+    expect(state.showdown).toBeNull();
     expect(state.players).toHaveLength(1);
     expect(state.players[0]).toMatchObject({
       playerId: HOST_ID,
@@ -241,6 +252,8 @@ describe("lobby helpers", () => {
       burnedThisRound: false,
       hasLoan: false,
       connected: true,
+      burnedCards: [],
+      lastFoldRewards: [],
     });
 
     const first = createLobbyState({ roomId: "a", hostPlayerId: "h", hostDisplayName: "H" });
@@ -364,6 +377,7 @@ describe("START_GAME", () => {
     expect(state.jokerRow).toHaveLength(3);
     expect(new Set(state.jokerRow.map((joker) => joker.defId)).size).toBe(3);
     expect(state.activePlayerId).toBe("p1");
+    expect(state.showdown).toBeNull();
 
     const dealtInstanceIds = [
       ...state.players.flatMap((player) => [...player.deck, ...player.hand, ...player.discard]),
@@ -381,6 +395,8 @@ describe("START_GAME", () => {
       expect(player.currentBet).toBe(0);
       expect(player.folded).toBe(false);
       expect(player.burnedThisRound).toBe(false);
+      expect(player.burnedCards).toEqual([]);
+      expect(player.lastFoldRewards).toEqual([]);
       expect(player.hand.every((card) => card.kind === "starting")).toBe(true);
     }
 
@@ -438,6 +454,7 @@ describe("BURN phase", () => {
     expect(after.hand.some((card) => card.instanceId === burnedCard.instanceId)).toBe(false);
     expect(after.deck).toHaveLength(deckBefore - 1);
     expect(after.discard.some((card) => card.instanceId === burnedCard.instanceId)).toBe(false);
+    expect(after.burnedCards?.map((card) => card.instanceId)).toEqual([burnedCard.instanceId]);
     expect(after.burnedThisRound).toBe(true);
     expect(next.phase).toBe("BURN");
     expect(next.activePlayerId).not.toBe(actor.playerId);
@@ -456,6 +473,71 @@ describe("BURN phase", () => {
 
     expect(actor.hand).toHaveLength(5);
     expect(actor.burnedThisRound).toBe(false);
+  });
+
+  it("accumulates burned cards across rounds without returning them to hand or discard", () => {
+    let state = startedGame(2, 90);
+    const rng = createSeededRng(15);
+    const firstBurner = activePlayer(state);
+    const firstBurned = firstBurner.hand[0];
+    if (firstBurned === undefined) throw new Error("Expected a card to burn");
+    state = reduceEngineAction(
+      state,
+      firstBurner.playerId,
+      { type: "BURN_CARD", cardInstanceId: firstBurned.instanceId },
+      rng,
+    ).nextState;
+    expect(
+      playerById(state, firstBurner.playerId).burnedCards?.map((card) => card.instanceId),
+    ).toEqual([firstBurned.instanceId]);
+
+    state = finishBurnPhase(state);
+    rigWinningHandFor(state, firstBurner.playerId);
+    state = playAllChecks(state, rng);
+    expect(state.phase).toBe("SHOWDOWN");
+    state = continueShowdown(state, rng);
+    let marketGuard = 0;
+    while (state.phase === "MARKET") {
+      marketGuard += 1;
+      if (marketGuard > 8) throw new Error("MARKET phase did not terminate");
+      const buyerId = state.activePlayerId;
+      if (buyerId === null) throw new Error("Expected an active shopper");
+      state = reduceEngineAction(state, buyerId, { type: "SKIP_BUY" }, rng).nextState;
+    }
+    expect(state.phase).toBe("BURN");
+    expect(state.round).toBe(2);
+    expect(state.activePlayerId).not.toBe(firstBurner.playerId);
+    expect(
+      playerById(state, firstBurner.playerId).burnedCards?.map((card) => card.instanceId),
+    ).toEqual([firstBurned.instanceId]);
+
+    const firstActorId = state.activePlayerId;
+    if (firstActorId === null) throw new Error("Expected an active burner");
+    state = reduceEngineAction(state, firstActorId, { type: "SKIP_BURN" }, rng).nextState;
+    expect(state.phase).toBe("BURN");
+    expect(state.activePlayerId).toBe(firstBurner.playerId);
+    const secondBurned = playerById(state, firstBurner.playerId).hand[0];
+    if (secondBurned === undefined) throw new Error("Expected a second card to burn");
+    state = reduceEngineAction(
+      state,
+      firstBurner.playerId,
+      { type: "BURN_CARD", cardInstanceId: secondBurned.instanceId },
+      rng,
+    ).nextState;
+    const afterSecondBurn = playerById(state, firstBurner.playerId);
+    expect(afterSecondBurn.burnedCards?.map((card) => card.instanceId)).toEqual([
+      firstBurned.instanceId,
+      secondBurned.instanceId,
+    ]);
+    expect(afterSecondBurn.hand.map((card) => card.instanceId)).not.toContain(
+      secondBurned.instanceId,
+    );
+    expect(afterSecondBurn.discard.map((card) => card.instanceId)).not.toContain(
+      firstBurned.instanceId,
+    );
+    expect(afterSecondBurn.discard.map((card) => card.instanceId)).not.toContain(
+      secondBurned.instanceId,
+    );
   });
 
   it("applies BURN hook rewards and pot bonuses", () => {
@@ -560,7 +642,7 @@ describe("BURN phase", () => {
 });
 
 describe("BETTING phase", () => {
-  it("raises, calls, settles the pot and sends only the losers to MARKET", () => {
+  it("raises, calls, reveals SHOWDOWN and sends only the losers to MARKET after continuing", () => {
     let state = toBetting(4, 42);
     const rng = createSeededRng(7);
     const winner = activePlayer(state);
@@ -601,7 +683,23 @@ describe("BETTING phase", () => {
       if (index < 2) expect(state.phase).toBe("BETTING");
     }
 
-    expect(state.phase).toBe("MARKET");
+    expect(state.phase).toBe("SHOWDOWN");
+    const summary = state.showdown;
+    if (summary === null || summary === undefined) throw new Error("Expected a showdown summary");
+    expect(summary.round).toBe(1);
+    expect(summary.potAwarded).toBe(potBefore + 16);
+    expect(summary.winnerIds).toEqual([winner.playerId]);
+    expect(summary.wonByFold).toBe(false);
+    expect(summary.entries).toHaveLength(4);
+    const winnerEntry = summary.entries.find((entry) => entry.playerId === winner.playerId);
+    expect(winnerEntry?.isWinner).toBe(true);
+    expect(winnerEntry?.handCategoryName).toBe("Three of a Kind");
+    expect(winnerEntry?.revealedHand).toEqual(playerById(state, winner.playerId).hand);
+    for (const entry of summary.entries) {
+      expect(entry.handCategoryName).toBe(evaluateHand(entry.revealedHand).categoryName);
+      expect(entry.revealedHand).toEqual(playerById(state, entry.playerId).hand);
+      expect(entry.isWinner).toBe(entry.playerId === winner.playerId);
+    }
     expect(state.pot).toBe(0);
     expect(playerById(state, winner.playerId).chips).toBe(chipsBefore - 4 + potBefore + 16);
     for (const loser of state.players.filter((player) => player.playerId !== winner.playerId)) {
@@ -612,8 +710,15 @@ describe("BETTING phase", () => {
       winnerIds: [winner.playerId],
       amount: potBefore + 16,
     });
-    expect(state.activePlayerId).not.toBe(winner.playerId);
+    expect(state.activePlayerId).toBe(HOST_ID);
     expect(sumChips(state)).toBe(80);
+
+    const continued = reduceEngineAction(state, HOST_ID, { type: "CONTINUE_SHOWDOWN" }, rng);
+    state = continued.nextState;
+    expect(state.phase).toBe("MARKET");
+    expect(state.showdown).toBeNull();
+    expect(state.activePlayerId).not.toBe(winner.playerId);
+    expect(state.activePlayerId).not.toBeNull();
   });
 
   it("resets other players' action markers after a raise", () => {
@@ -657,11 +762,21 @@ describe("BETTING phase", () => {
 
     const response = reduceEngineAction(state, first.playerId, { type: "CALL" }, rng);
     state = response.nextState;
-    expect(state.phase).toBe("MARKET");
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.activePlayerId).toBe(HOST_ID);
+    expect(state.showdown?.winnerIds).toEqual([first.playerId]);
+    expect(state.showdown?.entries.map((entry) => entry.playerId).sort()).toEqual(
+      state.players.map((player) => player.playerId).sort(),
+    );
     expect(response.events.some((event) => event.type === "POT_AWARDED")).toBe(true);
     expect(playerById(state, raiser.playerId).chips).toBe(raiserChipsBefore - 2);
     expect(playerById(state, first.playerId).chips).toBe(18 - 2 + 16);
     expect(sumChips(state)).toBe(80);
+
+    state = continueShowdown(state, rng, first.playerId);
+    expect(state.phase).toBe("MARKET");
+    expect(state.showdown).toBeNull();
+    expect(state.activePlayerId).not.toBeNull();
   });
 
   it("applies callDiscount from CALL hooks while still matching the highest bet", () => {
@@ -692,7 +807,7 @@ describe("BETTING phase", () => {
     }
   });
 
-  it("folds, grants a free market card to discard, and auto-advances when nobody can shop", () => {
+  it("folds, records the market compensation and waits for CONTINUE_SHOWDOWN before advancing", () => {
     let state = toBetting(3, 61);
     const rng = createSeededRng(5);
     const potBefore = state.pot;
@@ -706,6 +821,9 @@ describe("BETTING phase", () => {
     expect(firstAfter.folded).toBe(true);
     expect(firstAfter.discard.map((card) => card.instanceId)).toContain(topBefore.instanceId);
     expect(firstAfter.discard).toHaveLength(1);
+    expect(firstAfter.lastFoldRewards?.map((card) => card.instanceId)).toEqual([
+      topBefore.instanceId,
+    ]);
     expect(state.marketDeck.some((card) => card.instanceId === topBefore.instanceId)).toBe(false);
     expect(state.marketDeck).toHaveLength(47);
     expect(state.pot).toBe(potBefore);
@@ -730,28 +848,62 @@ describe("BETTING phase", () => {
     expect(
       playerById(state, secondFolded.playerId).discard.map((card) => card.instanceId),
     ).toContain(secondTop.instanceId);
+    expect(
+      playerById(state, secondFolded.playerId).lastFoldRewards?.map((card) => card.instanceId),
+    ).toEqual([secondTop.instanceId]);
     expect(secondFold.events).toContainEqual({
       type: "POT_AWARDED",
       winnerIds: [survivor.playerId],
       amount: potBefore,
     });
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.round).toBe(1);
+    expect(state.activePlayerId).toBe(HOST_ID);
+    const summary = state.showdown;
+    if (summary === null || summary === undefined) throw new Error("Expected a showdown summary");
+    expect(summary.round).toBe(1);
+    expect(summary.potAwarded).toBe(potBefore);
+    expect(summary.winnerIds).toEqual([survivor.playerId]);
+    expect(summary.wonByFold).toBe(true);
+    expect(summary.entries).toHaveLength(1);
+    expect(summary.entries[0]?.playerId).toBe(survivor.playerId);
+    expect(summary.entries[0]?.isWinner).toBe(true);
+    expect(summary.entries[0]?.revealedHand).toEqual(playerById(state, survivor.playerId).hand);
+    expect(summary.entries[0]?.handCategoryName).toBe(
+      evaluateHand(playerById(state, survivor.playerId).hand).categoryName,
+    );
+    expect(state.pot).toBe(0);
+    expect(playerById(state, survivor.playerId).chips).toBe(18 + potBefore);
+    expect(secondFold.events.some((event) => event.type === "ROUND_STARTED")).toBe(false);
+    expect(state.players.every((player) => !player.folded)).toBe(false);
+
+    const continued = reduceEngineAction(
+      state,
+      firstFolded.playerId,
+      { type: "CONTINUE_SHOWDOWN" },
+      rng,
+    );
+    state = continued.nextState;
+
     expect(state.phase).toBe("BURN");
     expect(state.round).toBe(2);
     expect(state.currentBlind).toBe(2);
     expect(state.dealerSeatIndex).toBe(1);
     expect(state.pot).toBe(6);
+    expect(state.showdown).toBeNull();
     expect(playerById(state, survivor.playerId).chips).toBe(18 + potBefore - 2);
     expect(state.players.every((player) => !player.folded)).toBe(true);
     expect(state.players.every((player) => player.hand.length === 5)).toBe(true);
-    expect(secondFold.events.some((event) => event.type === "CARD_BOUGHT")).toBe(false);
+    expect(state.players.every((player) => (player.lastFoldRewards ?? []).length === 0)).toBe(true);
+    expect(continued.events.some((event) => event.type === "CARD_BOUGHT")).toBe(false);
     expect(
-      secondFold.events.some(
+      continued.events.some(
         (event) => event.type === "ROUND_STARTED" && event.round === 2 && event.blind === 2,
       ),
     ).toBe(true);
   });
 
-  it("applies FOLD hook rewards and extra market compensation", () => {
+  it("applies FOLD hook rewards and records extra market compensation", () => {
     const state = toBetting(3, 62);
     const actor = activePlayer(state);
     actor.jokers = [
@@ -759,15 +911,57 @@ describe("BETTING phase", () => {
       jokerFromCatalog("joker-velvet-solace", "test:velvet-solace"),
     ];
     const chipsBefore = actor.chips;
+    const expectedRewards = state.marketDeck.slice(0, 2).map((card) => card.instanceId);
 
     const result = reduceEngineAction(state, actor.playerId, { type: "FOLD" }, createSeededRng(4));
     const after = playerById(result.nextState, actor.playerId);
 
     expect(after.folded).toBe(true);
     expect(after.discard).toHaveLength(2);
+    expect(after.discard.map((card) => card.instanceId)).toEqual(expectedRewards);
+    expect(after.lastFoldRewards?.map((card) => card.instanceId)).toEqual(expectedRewards);
     expect(result.nextState.marketDeck).toHaveLength(46);
     expect(after.chips).toBe(chipsBefore + 3);
     expect(result.events.filter((event) => event.type === "JOKER_TRIGGERED")).toHaveLength(2);
+  });
+
+  it("keeps fold compensation visible through SHOWDOWN and clears it when the next round starts", () => {
+    let state = toBetting(3, 63);
+    const rng = createSeededRng(23);
+    const folder = activePlayer(state);
+    folder.jokers = [
+      jokerFromCatalog("joker-graceful-exit", "test:graceful-exit-2"),
+      jokerFromCatalog("joker-velvet-solace", "test:velvet-solace-2"),
+    ];
+    const topCards = state.marketDeck.slice(0, 2).map((card) => card.instanceId);
+    state = reduceEngineAction(state, folder.playerId, { type: "FOLD" }, rng).nextState;
+    const folded = playerById(state, folder.playerId);
+    expect(folded.lastFoldRewards?.map((card) => card.instanceId)).toEqual(topCards);
+    expect(folded.discard.map((card) => card.instanceId)).toEqual(topCards);
+
+    state = playAllChecks(state, rng);
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.showdown).not.toBeNull();
+    expect(state.showdown?.entries.some((entry) => entry.playerId === folder.playerId)).toBe(false);
+    expect(state.showdown?.entries).toHaveLength(2);
+    expect(
+      playerById(state, folder.playerId).lastFoldRewards?.map((card) => card.instanceId),
+    ).toEqual(topCards);
+
+    state = continueShowdown(state, rng);
+    let marketGuard = 0;
+    while (state.phase === "MARKET") {
+      marketGuard += 1;
+      if (marketGuard > 8) throw new Error("MARKET phase did not terminate");
+      const buyerId = state.activePlayerId;
+      if (buyerId === null) throw new Error("Expected an active shopper");
+      state = reduceEngineAction(state, buyerId, { type: "SKIP_BUY" }, rng).nextState;
+    }
+
+    expect(state.phase).toBe("BURN");
+    expect(state.round).toBe(2);
+    expect(state.showdown).toBeNull();
+    expect(state.players.every((player) => (player.lastFoldRewards ?? []).length === 0)).toBe(true);
   });
 
   it("grants a single 15-chip loan without consuming the player's turn", () => {
@@ -837,7 +1031,12 @@ describe("MARKET phase", () => {
     rigWinningHandFor(state, winner.playerId);
     state = playAllChecks(state, rng);
 
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.showdown?.winnerIds).toEqual([winner.playerId]);
+    expect(state.activePlayerId).toBe(HOST_ID);
+    state = continueShowdown(state, rng);
     expect(state.phase).toBe("MARKET");
+    expect(state.showdown).toBeNull();
     expect(state.pot).toBe(0);
     expect(playerById(state, winner.playerId).chips).toBe(18 + 6);
     expectEngineError(
@@ -928,7 +1127,12 @@ describe("MARKET phase", () => {
     const winner = activePlayer(state);
     rigWinningHandFor(state, winner.playerId);
     state = playAllChecks(state, rng);
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.showdown?.winnerIds).toEqual([winner.playerId]);
+    expect(state.activePlayerId).toBe(HOST_ID);
+    state = continueShowdown(state, rng);
     expect(state.phase).toBe("MARKET");
+    expect(state.showdown).toBeNull();
 
     const buyerId = state.activePlayerId;
     if (buyerId === null) throw new Error("Expected a shopper");
@@ -978,7 +1182,15 @@ describe("game over and loans", () => {
     expect(afterLoan.hasLoan).toBe(true);
 
     state = playAllChecks(state, rng);
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.round).toBe(12);
+    expect(state.showdown?.winnerIds).toEqual([borrower.playerId]);
+    expect(state.showdown?.wonByFold).toBe(false);
+    expect(state.showdown?.potAwarded).toBe(4);
+    expect(state.activePlayerId).toBe(HOST_ID);
+    state = continueShowdown(state, rng);
     expect(state.phase).toBe("MARKET");
+    expect(state.showdown).toBeNull();
     expect(playerById(state, borrower.playerId).chips).toBe(18 + 15 + 4);
     const beforeSettlement = playerById(state, borrower.playerId).chips;
 
@@ -1107,6 +1319,51 @@ describe("chooseBotIntent", () => {
       type: "SKIP_BUY",
     });
   });
+
+  it("continues SHOWDOWN only for the active seat", () => {
+    let state = toBetting(3, 18);
+    rigWinningHandFor(state, activePlayer(state).playerId);
+    state = playAllChecks(state, createSeededRng(1));
+    expect(state.phase).toBe("SHOWDOWN");
+    const actorId = state.activePlayerId;
+    if (actorId === null) throw new Error("Expected an actor in SHOWDOWN");
+    expect(chooseBotIntent(state, actorId, createSeededRng(1))).toEqual({
+      type: "CONTINUE_SHOWDOWN",
+    });
+    const idle = state.players.find((player) => player.playerId !== actorId);
+    if (idle === undefined) throw new Error("Expected an idle player");
+    expect(chooseBotIntent(state, idle.playerId, createSeededRng(1))).toBeNull();
+  });
+
+  it("auto-continues SHOWDOWN from the first seat when every player is a bot", () => {
+    const lobby = lobbyWith(4, 24);
+    const allBots: EngineState = {
+      ...lobby,
+      players: lobby.players.map((player) => ({ ...player, isBot: true })),
+    };
+    let state = reduceEngineAction(
+      allBots,
+      HOST_ID,
+      { type: "START_GAME" },
+      createSeededRng(24),
+    ).nextState;
+    state = playAllChecks(finishBurnPhase(state), createSeededRng(3));
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.activePlayerId).toBe(state.players[0]?.playerId);
+    const actorId = state.activePlayerId;
+    if (actorId === null) throw new Error("Expected an actor in SHOWDOWN");
+    expect(chooseBotIntent(state, actorId, createSeededRng(5))).toEqual({
+      type: "CONTINUE_SHOWDOWN",
+    });
+    const continued = reduceEngineAction(
+      state,
+      actorId,
+      { type: "CONTINUE_SHOWDOWN" },
+      createSeededRng(5),
+    ).nextState;
+    expect(continued.phase).not.toBe("SHOWDOWN");
+    expect(continued.showdown).toBeNull();
+  });
 });
 
 describe("full four-player bot game", () => {
@@ -1129,7 +1386,7 @@ describe("full four-player bot game", () => {
     expect(JSON.parse(JSON.stringify(state))).toEqual(before);
   });
 
-  it("auto-plays twelve rounds without deadlock and reproduces the same result for the same seed", () => {
+  it("auto-plays twelve rounds through SHOWDOWN without deadlock and reproduces the same result for the same seed", () => {
     const first = playBotGame(20240607, 4);
     const second = playBotGame(20240607, 4);
 
@@ -1142,6 +1399,9 @@ describe("full four-player bot game", () => {
     expect(first.steps).toBeLessThan(50_000);
     expect(first.intents).toContain("BURN_CARD");
     expect(first.intents).toContain("BUY_CARD");
+    expect(first.intents).toContain("CONTINUE_SHOWDOWN");
+    expect(first.intents.filter((intent) => intent === "CONTINUE_SHOWDOWN")).toHaveLength(12);
+    expect(first.showdownRounds).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
     expect(first.startedRounds.map((entry) => entry.round)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
@@ -1173,6 +1433,7 @@ describe("full four-player bot game", () => {
     expect(second.intents).toEqual(first.intents);
     expect(second.events).toEqual(first.events);
     expect(second.startedRounds).toEqual(first.startedRounds);
+    expect(second.showdownRounds).toEqual(first.showdownRounds);
     expect(second.state).toEqual(first.state);
   });
 });

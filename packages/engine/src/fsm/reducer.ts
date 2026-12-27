@@ -5,6 +5,7 @@ import type {
   JokerInstance,
   JokerTrigger,
   RoundPhase,
+  ShowdownSummary,
 } from "@decko/shared";
 import {
   CARD_HOOK_REGISTRY,
@@ -72,7 +73,21 @@ function clonePlayer(player: ServerPlayerState): ServerPlayerState {
     deck: player.deck.map(cloneCard),
     hand: player.hand.map(cloneCard),
     discard: player.discard.map(cloneCard),
+    burnedCards: (player.burnedCards ?? []).map(cloneCard),
+    lastFoldRewards: (player.lastFoldRewards ?? []).map(cloneCard),
     jokers: player.jokers.map(cloneJoker),
+  };
+}
+
+function cloneShowdown(showdown: ShowdownSummary | null): ShowdownSummary | null {
+  if (showdown === null) return null;
+  return {
+    ...showdown,
+    winnerIds: [...showdown.winnerIds],
+    entries: showdown.entries.map((entry) => ({
+      ...entry,
+      revealedHand: entry.revealedHand.map(cloneCard),
+    })),
   };
 }
 
@@ -85,6 +100,9 @@ function cloneEngineState(state: EngineState): DraftState {
     marketRow: state.marketRow.map(cloneCard),
     jokerRow: state.jokerRow.map(cloneJoker),
   };
+  if (state.showdown !== undefined) {
+    clone.showdown = cloneShowdown(state.showdown);
+  }
   if (tracked.actedPlayerIds !== undefined) {
     clone.actedPlayerIds = [...tracked.actedPlayerIds];
   }
@@ -139,6 +157,8 @@ function createEmptyPlayer(params: {
     deck: [],
     hand: [],
     discard: [],
+    burnedCards: [],
+    lastFoldRewards: [],
     jokers: [],
   };
 }
@@ -254,13 +274,13 @@ function drawMarketCardsToDiscard(
   state: DraftState,
   player: ServerPlayerState,
   count: number,
-): number {
-  let drawn = 0;
+): CardInstance[] {
+  const drawn: CardInstance[] = [];
   for (let index = 0; index < count; index += 1) {
     const card = state.marketDeck.shift();
     if (card === undefined) break;
     player.discard.push(card);
-    drawn += 1;
+    drawn.push(card);
   }
   return drawn;
 }
@@ -315,6 +335,7 @@ export function createLobbyState(params: {
     marketDeck: [],
     marketRow: [],
     jokerRow: [],
+    showdown: null,
   };
 }
 
@@ -411,6 +432,7 @@ function beginRound(state: DraftState, round: number, rng: SeededRng, events: Do
   state.burnActedPlayerIds = [];
   state.marketActedPlayerIds = [];
   state.marketEligiblePlayerIds = [];
+  state.showdown = null;
 
   const players = orderedPlayers(state);
   for (const player of players) {
@@ -421,6 +443,7 @@ function beginRound(state: DraftState, round: number, rng: SeededRng, events: Do
     player.currentBet = 0;
     player.folded = false;
     player.burnedThisRound = false;
+    player.lastFoldRewards = [];
   }
 
   events.push({ type: "ROUND_STARTED", round, blind: state.currentBlind });
@@ -489,6 +512,8 @@ function handleStartGame(
     player.deck = shuffleWithRng(createStartingDeck(player.playerId), rng);
     player.hand = [];
     player.discard = [];
+    player.burnedCards = [];
+    player.lastFoldRewards = [];
     player.jokers = [];
   }
 
@@ -496,6 +521,7 @@ function handleStartGame(
   state.marketRow = marketDeck.splice(0, MARKET_ROW_SIZE);
   state.marketDeck = marketDeck;
   state.jokerRow = createInitialJokerRow(rng, JOKER_ROW_SIZE);
+  state.showdown = null;
 
   beginRound(state, 1, rng, events);
 }
@@ -549,7 +575,16 @@ function handleBurnCard(
       `Card "${cardInstanceId}" is not in player "${actorId}"'s hand.`,
     );
   }
-  player.hand.splice(cardIndex, 1);
+  const [burnedCard] = player.hand.splice(cardIndex, 1);
+  if (burnedCard === undefined) {
+    throw new EngineError(
+      "CARD_NOT_IN_HAND",
+      `Card "${cardInstanceId}" is not in player "${actorId}" hand.`,
+    );
+  }
+  const burnedCards = player.burnedCards ?? [];
+  burnedCards.push(burnedCard);
+  player.burnedCards = burnedCards;
   events.push({ type: "CARD_BURNED", playerId: actorId, cardInstanceId });
   const modifiers = runHooks(state, actorId, "BURN", rng, events);
   const drawn = drawCardsForPlayer(player, 1 + getExtraDraw(modifiers), rng);
@@ -571,13 +606,16 @@ function handleSkipBurn(state: DraftState, actorId: string): void {
   completeBurnDecision(state, actorId);
 }
 
-function resolveShowdown(state: DraftState, rng: SeededRng, events: DomainEvent[]): void {
-  state.phase = "SHOWDOWN";
+function resolveShowdown(state: DraftState, events: DomainEvent[]): void {
   const active = orderedPlayers(state).filter((player) => !player.folded);
   const evaluated: Array<{ player: ServerPlayerState; evaluation: HandEvaluation }> = [];
+  const evaluationsByPlayerId = new Map<string, HandEvaluation>();
   for (const player of active) {
     const evaluation = evaluateForShowdown(player.hand);
-    if (evaluation !== null) evaluated.push({ player, evaluation });
+    if (evaluation !== null) {
+      evaluated.push({ player, evaluation });
+      evaluationsByPlayerId.set(player.playerId, evaluation);
+    }
   }
 
   let winners: ServerPlayerState[];
@@ -608,17 +646,64 @@ function resolveShowdown(state: DraftState, rng: SeededRng, events: DomainEvent[
   state.pot = 0;
 
   const winnerIds = winners.map((player) => player.playerId);
+  const winnerSet = new Set(winnerIds);
   events.push({ type: "POT_AWARDED", winnerIds, amount: pot });
+
+  state.showdown = {
+    round: state.round,
+    potAwarded: pot,
+    winnerIds,
+    entries: active.map((player) => ({
+      playerId: player.playerId,
+      displayName: player.displayName,
+      handCategoryName: evaluationsByPlayerId.get(player.playerId)?.categoryName ?? "High Card",
+      isWinner: winnerSet.has(player.playerId),
+      revealedHand: player.hand.map(cloneCard),
+    })),
+    wonByFold: active.length === 1,
+  };
 
   state.actedPlayerIds = [];
   state.burnActedPlayerIds = [];
-  const winnerSet = new Set(winnerIds);
-  const eligible = orderedPlayers(state).filter(
-    (player) => !player.folded && !winnerSet.has(player.playerId),
-  );
+  state.marketActedPlayerIds = [];
+  const eligible = active.filter((player) => !winnerSet.has(player.playerId));
   const eligibleIds = eligible.map((player) => player.playerId);
   state.marketEligiblePlayerIds = eligibleIds;
+
+  state.phase = "SHOWDOWN";
+  const ordered = orderedPlayers(state);
+  const nextActor = ordered.find((player) => !player.isBot && player.connected) ?? ordered[0];
+  state.activePlayerId = nextActor?.playerId ?? null;
+}
+
+function handleContinueShowdown(
+  state: DraftState,
+  actorId: string,
+  rng: SeededRng,
+  events: DomainEvent[],
+): void {
+  if (state.phase !== "SHOWDOWN") {
+    throw new EngineError(
+      "INVALID_PHASE",
+      `This action requires the SHOWDOWN phase, but the game is in ${state.phase}.`,
+    );
+  }
+  requirePlayer(state, actorId);
+
+  const summary = state.showdown ?? null;
+  state.showdown = null;
+  state.actedPlayerIds = [];
+  state.burnActedPlayerIds = [];
   state.marketActedPlayerIds = [];
+
+  let eligibleIds = state.marketEligiblePlayerIds;
+  if (eligibleIds === undefined) {
+    const winnerIds = new Set(summary?.winnerIds ?? []);
+    eligibleIds = orderedPlayers(state)
+      .filter((player) => !player.folded && !winnerIds.has(player.playerId))
+      .map((player) => player.playerId);
+  }
+  state.marketEligiblePlayerIds = [...eligibleIds];
 
   if (eligibleIds.length > 0) {
     state.phase = "MARKET";
@@ -673,7 +758,7 @@ function finishBettingAction(
 ): void {
   const active = orderedPlayers(state).filter((player) => !player.folded);
   if (active.length <= 1) {
-    resolveShowdown(state, rng, events);
+    resolveShowdown(state, events);
     return;
   }
   const acted = new Set(state.actedPlayerIds ?? []);
@@ -682,7 +767,7 @@ function finishBettingAction(
       player.chips <= 0 || (acted.has(player.playerId) && player.currentBet >= state.highestBet),
   );
   if (complete) {
-    resolveShowdown(state, rng, events);
+    resolveShowdown(state, events);
     return;
   }
   const next = findNextPlayer(
@@ -691,7 +776,7 @@ function finishBettingAction(
     (player) => !player.folded && player.chips > 0 && !acted.has(player.playerId),
   );
   if (next === undefined) {
-    resolveShowdown(state, rng, events);
+    resolveShowdown(state, events);
     return;
   }
   state.activePlayerId = next.playerId;
@@ -763,7 +848,7 @@ function handleFold(
   player.folded = true;
   events.push({ type: "PLAYER_FOLDED", playerId: actorId });
   const modifiers = runHooks(state, actorId, "FOLD", rng, events);
-  drawMarketCardsToDiscard(state, player, 1 + getExtraDraw(modifiers));
+  player.lastFoldRewards = drawMarketCardsToDiscard(state, player, 1 + getExtraDraw(modifiers));
   markActed(state, "actedPlayerIds", actorId);
   finishBettingAction(state, actorId, rng, events);
 }
@@ -1000,6 +1085,9 @@ export function reduceEngineAction(
       break;
     case "SKIP_BUY":
       handleSkipBuy(draft, actorId, rng, events);
+      break;
+    case "CONTINUE_SHOWDOWN":
+      handleContinueShowdown(draft, actorId, rng, events);
       break;
     case "JOIN_ROOM":
     case "ADD_BOT":

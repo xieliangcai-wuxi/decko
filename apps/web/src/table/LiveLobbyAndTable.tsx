@@ -11,6 +11,7 @@ import {
   Flame,
   HandCoins,
   HelpCircle,
+  Layers,
   LogOut,
   Play,
   Plus,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { soundEngine } from "../audio/soundEngine";
+import { DeckInspectorModal } from "../components/DeckInspectorModal";
 import { HandRankModal } from "../components/HandRankModal";
 import { ManualModal } from "../components/ManualModal";
 import { JokerCard } from "../design-system/JokerCard";
@@ -72,6 +74,23 @@ function eventIcon(ev: DomainEvent): string {
     case "GAME_ENDED":
       return "👑";
   }
+}
+
+const HAND_CATEGORY_CN: Record<string, string> = {
+  "High Card": "高牌",
+  "One Pair": "一对",
+  "Two Pair": "两对",
+  "Three of a Kind": "三条",
+  Straight: "顺子",
+  Flush: "同花",
+  "Full House": "葫芦",
+  "Four of a Kind": "四条",
+  "Straight Flush": "同花顺",
+  "Five of a Kind": "五条",
+};
+
+function toChineseHandCategory(raw: string): string {
+  return HAND_CATEGORY_CN[raw] ?? raw;
 }
 
 function isHiddenCard(card: CardInstance | HiddenCard): card is HiddenCard {
@@ -152,8 +171,10 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [handRankOpen, setHandRankOpen] = useState(false);
+  const [deckOpen, setDeckOpen] = useState(false);
   const [marketPeekOpen, setMarketPeekOpen] = useState(false);
   const [marketMinimized, setMarketMinimized] = useState(false);
+  const [dismissedFoldKey, setDismissedFoldKey] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [potPulseKey, setPotPulseKey] = useState(0);
   const [potDelta, setPotDelta] = useState<{ id: number; amount: number } | null>(null);
@@ -697,6 +718,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
           </button>
           <button
             type="button"
+            onClick={() => setDeckOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#57c7aa]/45 bg-[#2e7d6b]/20 text-xs font-medium text-[#b8f5e4] hover:bg-[#2e7d6b]/35 cursor-pointer"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            我的牌库 ({view.self.drawPileSorted.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setMarketPeekOpen(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#d4af37]/45 bg-[#d4af37]/12 text-xs font-medium text-[#f5df9c] hover:bg-[#d4af37]/25 cursor-pointer"
           >
@@ -914,22 +943,130 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               <div
                 className={[
                   "w-full max-w-2xl px-4 py-2 rounded-xl border text-center text-xs transition-all",
-                  isMyTurn
+                  view.phase === "SHOWDOWN" || isMyTurn
                     ? "bg-[#d4af37]/15 border-[#e6c667]/60 text-[#fff1c2] font-medium"
                     : "bg-black/25 border-white/10 text-[#b7c7c0]",
                 ].join(" ")}
               >
-                {isMyTurn
-                  ? view.phase === "BURN"
-                    ? "👉 轮到你【烧牌】：点击下方 1 张弱牌再点「烧毁选中牌」永久删除并补抽 1 张，或直接点「跳过烧牌」"
-                    : view.phase === "BETTING"
-                      ? `👉 轮到你【下注】：当前最高注 ${view.highestBet}₵，可选择「跟注」「加注」或「弃牌（免费摸 1 张市场牌）」`
-                      : view.phase === "MARKET"
-                        ? "👉 轮到你【逛地下牌市】：在弹窗中挑 1 张超自然市场牌或小丑牌强化牌库"
-                        : "👉 请完成当前操作"
-                  : `⏳ 等待【${allPlayers.find((p) => p.playerId === view.activePlayerId)?.displayName ?? "对手"}】完成「${PHASE_LABELS[view.phase]}」...`}
+                {view.phase === "SHOWDOWN"
+                  ? "🏆 摊牌亮底时间！查看各方手牌与牌型结果后，点击下方「继续下一阶段」推进"
+                  : isMyTurn
+                    ? view.phase === "BURN"
+                      ? "👉 轮到你【烧牌】：点击下方 1 张弱牌再点「烧毁选中牌」永久删除并补抽 1 张，或直接点「跳过烧牌」"
+                      : view.phase === "BETTING"
+                        ? `👉 轮到你【下注】：当前最高注 ${view.highestBet}₵，可选择「跟注」「加注」或「弃牌（免费盲抽 1 张市场牌进弃牌堆）」`
+                        : view.phase === "MARKET"
+                          ? "👉 轮到你【逛地下牌市】：在弹窗中挑 1 张超自然市场牌或小丑牌强化牌库"
+                          : "👉 请完成当前操作"
+                    : `⏳ 等待【${allPlayers.find((p) => p.playerId === view.activePlayerId)?.displayName ?? "对手"}】完成「${PHASE_LABELS[view.phase]}」...`}
               </div>
             </div>
+
+            {/* Fold Compensation Private Reward Toast (shows EXACT card drawn on fold) */}
+            {view.self.lastFoldRewards.length > 0 &&
+              dismissedFoldKey !==
+                `${view.round}-${view.self.lastFoldRewards.map((c) => c.instanceId).join(",")}` && (
+                <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-[#3d2854]/85 border border-[#b895db]/60 px-4 py-2.5 flex items-center justify-between gap-3 shadow-lg">
+                  <div className="text-xs text-[#f2e6ff] leading-relaxed">
+                    <span className="font-bold text-[#e2c6ff]">🏳️ 弃牌盲抽补偿：</span>
+                    你免费获得了市场牌{" "}
+                    {view.self.lastFoldRewards.map((c) => (
+                      <span
+                        key={c.instanceId}
+                        className="inline-block mx-1 px-2 py-0.5 rounded-full bg-black/35 border border-[#d4af37]/50 text-[#ffe27a] font-semibold"
+                      >
+                        「{c.title ?? c.defId}」
+                      </span>
+                    ))}
+                    ，已放入你的弃牌堆（洗牌后即可抽到）。
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDismissedFoldKey(
+                        `${view.round}-${view.self.lastFoldRewards.map((c) => c.instanceId).join(",")}`,
+                      )
+                    }
+                    aria-label="关闭弃牌补偿提示"
+                    className="p-1 rounded-full text-[#d9c4f0] hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+            {/* SHOWDOWN Dramatic Reveal Arena */}
+            {view.phase === "SHOWDOWN" && view.showdown && (
+              <div className="relative z-10 w-full rounded-2xl bg-black/40 border border-[#e6c667]/55 p-4 flex flex-col gap-3.5 shadow-[0_12px_36px_rgba(0,0,0,0.5)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="w-5 h-5 text-[#ffe27a]" />
+                    <span className="font-display text-base font-bold text-[#ffefb8]">
+                      第 {view.showdown.round} 轮摊牌亮底 · 底池 {view.showdown.potAwarded}₵
+                    </span>
+                    {view.showdown.wonByFold && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-[#cbd6d0]">
+                        其余对手全弃牌，不战而胜
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => sendIntent({ type: "CONTINUE_SHOWDOWN" })}
+                    className="px-5 py-2 rounded-full bg-gradient-to-r from-[#b8922b] to-[#d4af37] hover:brightness-110 text-[#14171a] text-xs font-bold shadow-[0_6px_18px_rgba(212,175,55,0.4)] cursor-pointer"
+                  >
+                    继续下一阶段 →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {view.showdown.entries.map((entry) => (
+                    <div
+                      key={entry.playerId}
+                      className={[
+                        "rounded-xl p-3 border flex flex-col gap-2",
+                        entry.isWinner
+                          ? "bg-[#3a2d0c]/60 border-[#ffe27a] shadow-[0_0_20px_rgba(212,175,55,0.28)]"
+                          : "bg-black/25 border-white/10",
+                      ].join(" ")}
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#f7f3e9] flex items-center gap-1.5">
+                          {entry.isWinner && <Crown className="w-3.5 h-3.5 text-[#ffe27a]" />}
+                          {entry.displayName}
+                          {entry.playerId === view.self.playerId && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#d4af37]/25 text-[#ffe27a]">
+                              你
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className={[
+                            "px-2.5 py-0.5 rounded-full text-[11px] font-bold border",
+                            entry.isWinner
+                              ? "bg-[#d4af37] text-[#14171a] border-[#ffe27a]"
+                              : "bg-white/10 text-[#d4dfda] border-white/15",
+                          ].join(" ")}
+                        >
+                          {toChineseHandCategory(entry.handCategoryName)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-center -space-x-2">
+                        {entry.revealedHand.map((card) => (
+                          <PlayingCard
+                            key={card.instanceId}
+                            rank={card.rank}
+                            suit={card.suit}
+                            kind={card.kind}
+                            size="sm"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Dynamic Betting Pot & High-Visibility Broadcast Banner */}
             <div className="relative z-10 w-full flex flex-col items-center gap-2.5">
@@ -989,9 +1126,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   <Sparkles className="w-3.5 h-3.5 text-[#e6c667]" />
                   你的已装备小丑 ({view.self.jokers.length})
                 </span>
-                <span className="text-[11px] text-[#8fa39b]">
-                  牌库 {view.self.deckCount} · 弃牌堆 {view.self.discardCount}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setDeckOpen(true)}
+                  className="text-[11px] text-[#a7ccc0] hover:text-[#ffe27a] underline underline-offset-4 cursor-pointer"
+                >
+                  牌库 {view.self.deckCount} · 弃牌堆 {view.self.discardCount} · 已烧{" "}
+                  {view.self.burnedCards.length}（点击查看）
+                </button>
               </div>
               {view.self.jokers.length > 0 ? (
                 <div className="flex flex-wrap items-center justify-center gap-3.5">
@@ -1027,6 +1169,16 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
           {/* Bottom Player Station */}
           <section className="flex flex-col lg:flex-row items-center justify-between gap-5 pb-2">
             <div className="flex-1 flex flex-col items-center">
+              {/* Live Best Hand Category Pill */}
+              {view.self.currentHandCategoryName && (
+                <div className="mb-1.5 inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-black/40 border border-[#d4af37]/40 text-xs">
+                  <span className="text-[#9eb0a8]">当前手牌牌型</span>
+                  <span className="font-display font-bold text-[#ffe27a]">
+                    {toChineseHandCategory(view.self.currentHandCategoryName)}
+                  </span>
+                </div>
+              )}
+
               <div className="flex items-end justify-center -space-x-2 py-1">
                 {orderedHand.map((card, idx) => {
                   const mid = (orderedHand.length - 1) / 2;
@@ -1185,22 +1337,34 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     <button
                       type="button"
                       disabled={!isMyTurn}
+                      title="弃牌：退出本轮底池争夺，免费盲抽 1 张市场牌进弃牌堆，本轮不能进商店"
                       onClick={() => sendIntent({ type: "FOLD" })}
                       className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-35 border border-white/15 text-xs text-[#c8d2cd] cursor-pointer disabled:cursor-not-allowed"
                     >
-                      弃牌 (免费摸牌)
+                      弃牌 (盲抽市场牌)
                     </button>
                     <button
                       type="button"
                       disabled={!isMyTurn || view.self.hasLoan}
+                      title="每局限借 1 次：立刻 +15₵，第 12 轮终局结算时扣还 20₵"
                       onClick={() => sendIntent({ type: "TAKE_LOAN" })}
                       className="inline-flex items-center justify-center gap-1 py-2 px-3 rounded-xl bg-[#4f2f66]/55 hover:bg-[#663e82]/65 disabled:opacity-35 border border-[#b895db]/40 text-xs text-[#e9d8fc] cursor-pointer disabled:cursor-not-allowed"
                     >
                       <HandCoins className="w-3.5 h-3.5" />
-                      借贷 +15₵
+                      借贷 +15₵(还20)
                     </button>
                   </div>
                 </>
+              )}
+
+              {view.phase === "SHOWDOWN" && (
+                <button
+                  type="button"
+                  onClick={() => sendIntent({ type: "CONTINUE_SHOWDOWN" })}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-[#b8922b] to-[#d4af37] hover:brightness-110 text-[#14171a] font-bold text-sm cursor-pointer"
+                >
+                  看完摊牌，继续下一阶段 →
+                </button>
               )}
 
               {view.phase === "MARKET" && isMyTurn && (
@@ -1448,6 +1612,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
         </div>
       )}
 
+      <DeckInspectorModal
+        open={deckOpen}
+        onClose={() => setDeckOpen(false)}
+        drawPileSorted={view.self.drawPileSorted}
+        discardPile={view.self.discardPile}
+        burnedCards={view.self.burnedCards}
+        hand={view.self.hand}
+      />
       <HandRankModal open={handRankOpen} onClose={() => setHandRankOpen(false)} />
       <ManualModal open={manualOpen} onClose={() => setManualOpen(false)} />
     </div>

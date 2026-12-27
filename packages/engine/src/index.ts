@@ -6,6 +6,7 @@ import type {
   JokerTrigger,
   PlayerView,
   RoundPhase,
+  ShowdownSummary,
 } from "@decko/shared";
 
 export interface SeededRng {
@@ -27,6 +28,8 @@ export interface ServerPlayerState {
   deck: CardInstance[];
   hand: CardInstance[];
   discard: CardInstance[];
+  burnedCards?: CardInstance[];
+  lastFoldRewards?: CardInstance[];
   jokers: JokerInstance[];
 }
 
@@ -46,6 +49,7 @@ export interface EngineState {
   marketDeck: CardInstance[];
   marketRow: CardInstance[];
   jokerRow: JokerInstance[];
+  showdown?: ShowdownSummary | null;
 }
 
 export interface ReduceResult {

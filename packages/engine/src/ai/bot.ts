@@ -204,6 +204,8 @@ export function chooseBotIntent(
       return player.folded ? null : chooseBettingIntent(state, player, rng);
     case "MARKET":
       return player.folded ? null : chooseMarketIntent(state, player);
+    case "SHOWDOWN":
+      return { type: "CONTINUE_SHOWDOWN" };
     default:
       return null;
   }
