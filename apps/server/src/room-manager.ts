@@ -96,7 +96,15 @@ export class RoomManager {
   }
 
   joinOrCreateRoom(input: JoinRoomInput): PlayerView {
-    const existingRoom = this.rooms.get(input.roomId);
+    let existingRoom = this.rooms.get(input.roomId);
+    if (
+      existingRoom !== undefined &&
+      existingRoom.state.phase === "GAME_OVER" &&
+      !this.hasConnectedHuman(existingRoom.state)
+    ) {
+      this.destroyRoom(input.roomId);
+      existingRoom = undefined;
+    }
     if (existingRoom === undefined) {
       const state = createLobbyState({
         roomId: input.roomId,
@@ -174,7 +182,25 @@ export class RoomManager {
       return;
     }
     room.state = adoptEngineState(setPlayerConnected(room.state, playerId, false), room.state);
+    if (
+      !this.hasConnectedHuman(room.state) &&
+      (room.state.phase === "GAME_OVER" || room.state.phase === "LOBBY")
+    ) {
+      this.destroyRoom(roomId);
+      return;
+    }
     this.afterStateChange(roomId, room, []);
+  }
+
+  private hasConnectedHuman(state: EngineState): boolean {
+    return state.players.some((player) => !player.isBot && player.connected);
+  }
+
+  private destroyRoom(roomId: string): void {
+    const room = this.rooms.get(roomId);
+    if (room === undefined) return;
+    this.clearBotTimer(room);
+    this.rooms.delete(roomId);
   }
 
   getPlayerView(roomId: string, playerId: string): PlayerView {
