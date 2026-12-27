@@ -11,6 +11,7 @@ export interface PlayingCardProps {
   faceDown?: boolean;
   selected?: boolean;
   burning?: boolean;
+  triggerBadge?: string | undefined;
   size?: "sm" | "md" | "lg";
   onClick?: (() => void) | undefined;
 }
@@ -31,6 +32,7 @@ export function PlayingCard({
   faceDown = false,
   selected = false,
   burning = false,
+  triggerBadge,
   size = "md",
   onClick,
 }: PlayingCardProps) {
@@ -52,9 +54,15 @@ export function PlayingCard({
         SIZE_CLASSES[size],
         selected ? "-translate-y-4 z-20" : "hover:-translate-y-2.5",
         burning ? "animate-burn" : "",
+        triggerBadge ? "animate-balatro-pop z-30" : "",
         onClick ? "cursor-pointer" : "cursor-default",
       ].join(" ")}
     >
+      {triggerBadge && (
+        <span className="animate-balatro-badge pointer-events-none absolute -top-4 left-1/2 z-40 whitespace-nowrap px-2.5 py-1 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#ffe27a] text-[#14171a] font-mono-num text-xs font-extrabold shadow-[0_6px_18px_rgba(212,175,55,0.65)] border border-white/60">
+          {triggerBadge}
+        </span>
+      )}
       <div
         className={[
           "relative w-full h-full preserve-3d transition-transform duration-500 ease-out",

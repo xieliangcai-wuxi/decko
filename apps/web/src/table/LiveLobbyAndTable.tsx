@@ -71,6 +71,8 @@ function eventIcon(ev: DomainEvent): string {
       return "🏳️";
     case "JOKER_TRIGGERED":
       return "✨";
+    case "MARKET_CARD_TRIGGERED":
+      return "🃏";
     case "POT_AWARDED":
       return "🏆";
     case "CARD_BOUGHT":
@@ -182,6 +184,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const [muted, setMuted] = useState(false);
   const [potPulseKey, setPotPulseKey] = useState(0);
   const [potDelta, setPotDelta] = useState<{ id: number; amount: number } | null>(null);
+  const [activeTriggerBadges, setActiveTriggerBadges] = useState<Record<string, string>>({});
   const [stageAlert, setStageAlert] = useState<{
     id: number;
     title: string;
@@ -226,6 +229,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     }
 
     let playedWin = false;
+    const comboTriggers: Array<{ id: string; badge: string }> = [];
     for (const item of newItems) {
       if (item.event.type === "POT_AWARDED" && view) {
         const all = [view.self, ...view.opponents];
@@ -240,10 +244,33 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
         });
         soundEngine.play("win");
         playedWin = true;
+      } else if (item.event.type === "JOKER_TRIGGERED") {
+        comboTriggers.push({ id: item.event.jokerId, badge: "触发!" });
+      } else if (item.event.type === "MARKET_CARD_TRIGGERED") {
+        comboTriggers.push({
+          id: item.event.cardInstanceId,
+          badge: item.event.badgeText,
+        });
       }
     }
 
-    if (!playedWin && latest) {
+    if (comboTriggers.length > 0) {
+      comboTriggers.forEach((trig, comboIdx) => {
+        window.setTimeout(() => {
+          soundEngine.playComboPop(comboIdx);
+          setActiveTriggerBadges((prev) => ({ ...prev, [trig.id]: trig.badge }));
+          window.setTimeout(() => {
+            setActiveTriggerBadges((prev) => {
+              const next = { ...prev };
+              delete next[trig.id];
+              return next;
+            });
+          }, 1300);
+        }, comboIdx * 200);
+      });
+    }
+
+    if (!playedWin && comboTriggers.length === 0 && latest) {
       switch (latest.event.type) {
         case "ROUND_STARTED":
         case "CARD_DEALT":
@@ -1273,6 +1300,9 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                       triggered={
                         lastTriggeredJokerId === j.instanceId || lastTriggeredJokerId === j.defId
                       }
+                      triggerBadge={
+                        activeTriggerBadges[j.instanceId] ?? activeTriggerBadges[j.defId]
+                      }
                     />
                   ))}
                 </div>
@@ -1332,6 +1362,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                         effectText={card.effectText}
                         cost={card.cost}
                         selected={selectedCardId === card.instanceId}
+                        triggerBadge={activeTriggerBadges[card.instanceId]}
                         onClick={() =>
                           setSelectedCardId((cur) =>
                             cur === card.instanceId ? null : card.instanceId,

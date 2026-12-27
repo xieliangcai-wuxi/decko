@@ -122,6 +122,13 @@ export type DomainEvent =
   | { type: "BET_PLACED"; playerId: string; amount: number; isRaise: boolean }
   | { type: "PLAYER_FOLDED"; playerId: string }
   | { type: "JOKER_TRIGGERED"; playerId: string; jokerId: string; summary: string }
+  | {
+      type: "MARKET_CARD_TRIGGERED";
+      playerId: string;
+      cardInstanceId: string;
+      cardTitle: string;
+      badgeText: string;
+    }
   | { type: "POT_AWARDED"; winnerIds: string[]; amount: number }
   | { type: "CARD_BOUGHT"; playerId: string; defId: string; cost: number }
   | { type: "GAME_ENDED"; standings: Array<{ playerId: string; chips: number }> };

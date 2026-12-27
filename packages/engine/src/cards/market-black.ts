@@ -22,7 +22,9 @@ function addModifier(ctx: CardHookContext, key: NumericModifierKey, delta: numbe
 
 function actorHand(ctx: CardHookContext): readonly CardInstance[] {
   const actor = ctx.state.players.find((player) => player.playerId === ctx.actorId);
-  return actor?.hand ?? [];
+  const hand = actor?.hand ?? [];
+  const community = ctx.state.communityCards ?? [];
+  return community.length > 0 ? [...hand, ...community] : hand;
 }
 
 function countSuit(ctx: CardHookContext, suit: Suit): number {

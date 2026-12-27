@@ -61,6 +61,8 @@ function formatDomainEvent(ev: DomainEvent, nameById: Map<string, string>): stri
       return `${name(ev.playerId)} 弃牌并免费摸牌`;
     case "JOKER_TRIGGERED":
       return `小丑触发 · ${ev.summary}`;
+    case "MARKET_CARD_TRIGGERED":
+      return `市场牌触发 · 「${ev.cardTitle}」${ev.badgeText}`;
     case "POT_AWARDED":
       return `${ev.winnerIds.map(name).join(" / ")} 赢得底池 ${ev.amount}₵`;
     case "CARD_BOUGHT":

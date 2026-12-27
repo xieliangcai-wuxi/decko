@@ -411,7 +411,16 @@ describe("trigger hook pipeline", () => {
 
     expect(log).toEqual(["CALL"]);
     expect(result.modifiers).toEqual({ potBonus: 6 });
-    expect(result.events).toEqual([]);
+    expect(result.events.some((event) => event.type === "JOKER_TRIGGERED")).toBe(false);
+    expect(result.events).toEqual([
+      {
+        type: "MARKET_CARD_TRIGGERED",
+        playerId: "p1",
+        cardInstanceId: "market-inst",
+        cardTitle: "黑桃契约",
+        badgeText: "底池 +6₵",
+      },
+    ]);
   });
 
   it("clamps chip losses at zero while returning the raw modifier", () => {
