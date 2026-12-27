@@ -15,6 +15,7 @@ export interface EventFeedItem {
 }
 
 const STORAGE_KEY = "decko.tabPlayerId";
+let nextEventSeq = 1;
 
 function getOrCreateTabPlayerId(): string {
   const existing = window.sessionStorage.getItem(STORAGE_KEY);
@@ -128,11 +129,14 @@ export function useDeckoSocket() {
               for (const opp of parsed.view.opponents) {
                 nameMap.set(opp.playerId, opp.displayName);
               }
-              const newItems: EventFeedItem[] = parsed.events.map((ev, idx) => ({
-                id: `${Date.now()}-${idx}-${ev.type}-${Math.random().toString(36).slice(2, 6)}`,
-                text: formatDomainEvent(ev, nameMap),
-                event: ev,
-              }));
+              const newItems: EventFeedItem[] = parsed.events.map((ev) => {
+                nextEventSeq += 1;
+                return {
+                  id: `ev-${nextEventSeq}-${ev.type}`,
+                  text: formatDomainEvent(ev, nameMap),
+                  event: ev,
+                };
+              });
               setEventFeed((prev) => [...prev, ...newItems].slice(-40));
 
               const jokerEv = parsed.events.find((e) => e.type === "JOKER_TRIGGERED");

@@ -199,7 +199,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const prevEventIdRef = useRef<string | null>(null);
   const prevMyTurnRef = useRef<boolean>(false);
   const prevStageKeyRef = useRef<string | null>(null);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
 
   const toggleMute = () => {
     setMuted((prev) => {
@@ -221,7 +221,9 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     if (latest) {
       prevEventIdRef.current = latest.id;
     }
-    logEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
 
     let playedWin = false;
     for (const item of newItems) {
@@ -310,11 +312,16 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     if (stageKey === prevStageKeyRef.current) return;
     prevStageKeyRef.current = stageKey;
 
+    const isHoldem = view.config.holdemDlc;
     const subtitleMap: Record<PlayerView["phase"], string> = {
       LOBBY: "",
-      DEAL: "正在发放本轮 5 张手牌",
-      BURN: "每位牌手可选择永久烧毁 1 张废牌并补抽 1 张",
-      BETTING: `盲注 ${view.currentBlind}₵ · 轮流选择跟注、加注或弃牌`,
+      DEAL: isHoldem ? "发放 3 张底牌与 3 张公共牌" : "正在发放本轮 5 张手牌",
+      BURN: isHoldem
+        ? "看着 3 张翻牌，必选 1 张底牌烧毁或弃置（留 2 张底牌）"
+        : "每位牌手可选择永久烧毁 1 张废牌并补抽 1 张",
+      BETTING: isHoldem
+        ? `${view.bettingStreet === "FLOP" ? "翻牌圈" : "河牌圈"} · 盲注 ${view.currentBlind}₵，轮流跟注、加注或弃牌`
+        : `盲注 ${view.currentBlind}₵ · 轮流选择跟注、加注或弃牌`,
       SHOWDOWN: "留场牌手亮牌比大小，赢家拿走全部底池",
       MARKET: "本轮未赢且未弃牌的牌手进入地下牌市选购补强",
       GAME_OVER: "12 轮对局结束，正在揭晓最终筹码排名",
@@ -325,7 +332,13 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
       title:
         view.phase === "GAME_OVER"
           ? "终局结算"
-          : `第 ${view.round} / ${view.maxRounds} 轮 · ${PHASE_LABELS[view.phase]}`,
+          : `第 ${view.round} / ${view.maxRounds} 轮 · ${PHASE_LABELS[view.phase]}${
+              isHoldem && view.phase === "BETTING"
+                ? view.bettingStreet === "FLOP"
+                  ? "（翻牌圈）"
+                  : "（河牌圈）"
+                : ""
+            }`,
       subtitle: subtitleMap[view.phase],
     });
     const timer = window.setTimeout(() => {
@@ -392,7 +405,15 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
   const seatBadges = useMemo(() => {
     const map = new Map<string, SeatActionBadge>();
+    // Only scan events from the CURRENT round so stale Round N-1 badges never linger!
+    let roundStartIdx = 0;
     for (let i = eventFeed.length - 1; i >= 0; i -= 1) {
+      if (eventFeed[i]?.event.type === "ROUND_STARTED") {
+        roundStartIdx = i;
+        break;
+      }
+    }
+    for (let i = eventFeed.length - 1; i >= roundStartIdx; i -= 1) {
       const item = eventFeed[i];
       if (!item) continue;
       for (const [pid, badge] of eventToSeatBadge(item.event)) {
@@ -606,7 +627,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-sm font-bold text-[#f7f3e9]">
                   <Sparkles className="w-4 h-4 text-[#e6c667] shrink-0" />
-                  DLC：德州公共牌模式（方案 C）
+                  DLC：德州公共牌模式
                   <span
                     className={[
                       "text-[10px] px-2 py-0.5 rounded-full border font-semibold",
@@ -877,11 +898,11 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
         </output>
       )}
 
-      {/* Unified Velvet-Gold Stage Transition Alert Banner (Visible to all players) */}
+      {/* Unified Velvet-Gold Stage Transition Alert Banner (bottom-anchored so it NEVER blocks header or seats) */}
       {stageAlert && (
         <output
           key={stageAlert.id}
-          className="animate-stage-alert fixed top-16 left-1/2 z-40 w-[92vw] max-w-md rounded-2xl bg-gradient-to-r from-[#0c2b23]/95 via-[#133d32]/95 to-[#0c2b23]/95 border border-[#e6c667]/75 px-5 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.65),0_0_24px_rgba(212,175,55,0.28)] backdrop-blur-md flex items-center justify-between gap-3"
+          className="animate-stage-alert fixed bottom-5 left-1/2 z-40 w-[92vw] max-w-md rounded-2xl bg-gradient-to-r from-[#0c2b23]/95 via-[#133d32]/95 to-[#0c2b23]/95 border border-[#e6c667]/75 px-5 py-2.5 shadow-[0_14px_40px_rgba(0,0,0,0.7),0_0_24px_rgba(212,175,55,0.28)] backdrop-blur-md flex items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-full bg-[#d4af37]/20 border border-[#e6c667]/60 flex items-center justify-center shrink-0">
@@ -1185,7 +1206,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               )}
 
               <div className="flex flex-wrap items-center justify-center gap-4">
-                <div className="relative">
+                <div className="relative flex items-center gap-2">
                   <div
                     key={potPulseKey}
                     className={potPulseKey > 0 ? "animate-pot-pop rounded-full" : ""}
@@ -1195,7 +1216,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   {potDelta && (
                     <span
                       key={potDelta.id}
-                      className="animate-float-delta pointer-events-none absolute -top-4 right-2 font-mono-num text-sm font-extrabold text-[#ffe27a] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]"
+                      className="animate-float-delta pointer-events-none font-mono-num text-sm font-extrabold text-[#ffe27a] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]"
                     >
                       +{potDelta.amount}₵
                     </span>
@@ -1215,7 +1236,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   </span>
                 </div>
 
-                {isMyTurn && (
+                {isMyTurn && view.phase !== "SHOWDOWN" && (
                   <span className="px-3.5 py-1.5 rounded-full bg-[#d4af37] text-[#14171a] text-xs font-bold shadow-[0_0_20px_rgba(212,175,55,0.45)]">
                     轮到你行动 · {PHASE_LABELS[view.phase]}
                   </span>
@@ -1256,8 +1277,8 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   ))}
                 </div>
               ) : (
-                <div className="py-5 text-center text-xs text-[#8fa39b] rounded-2xl border border-dashed border-white/10 bg-black/15">
-                  尚未装备小丑牌 · 在后续地下牌市（输家补强阶段）可购入规则改写小丑
+                <div className="py-2 text-center text-[11px] text-[#8fa39b] rounded-xl border border-dashed border-white/10 bg-black/15">
+                  尚未装备小丑牌 · 后续在地下牌市可购入规则改写小丑
                 </div>
               )}
             </div>
@@ -1376,51 +1397,58 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               </div>
 
               {view.phase === "BURN" && (
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={!isMyTurn || !selectedCardId}
-                    title={
-                      view.config.holdemDlc
-                        ? "永久删除选中底牌（触发烧牌小丑），保留剩余 2 张底牌"
-                        : "永久删除选中手牌并补抽 1 张新牌"
-                    }
-                    onClick={() => {
-                      if (selectedCardId) {
-                        sendIntent({ type: "BURN_CARD", cardInstanceId: selectedCardId });
-                        setSelectedCardId(null);
-                      }
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#7b3118] hover:bg-[#993f20] disabled:opacity-35 border border-[#eb9a52]/45 text-xs font-semibold text-[#ffd8b5] cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <Flame className="w-3.5 h-3.5" />
-                    {view.config.holdemDlc ? "永久烧毁 (留2张)" : "烧毁选中牌"}
-                  </button>
-                  {view.config.holdemDlc ? (
+                <div className="flex flex-col gap-2">
+                  {isMyTurn && !selectedCardId && (
+                    <div className="text-[11px] text-[#ffe27a] text-center">
+                      👆 请先点击左侧一张手牌再操作
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       disabled={!isMyTurn || !selectedCardId}
-                      title="不永久销毁，将选中底牌放入弃牌堆（洗牌后还能抽到），保留剩余 2 张底牌"
+                      title={
+                        view.config.holdemDlc
+                          ? "永久删除选中底牌（触发烧牌小丑），保留剩余 2 张底牌"
+                          : "永久删除选中手牌并补抽 1 张新牌"
+                      }
                       onClick={() => {
                         if (selectedCardId) {
-                          sendIntent({ type: "DISCARD_CARD", cardInstanceId: selectedCardId });
+                          sendIntent({ type: "BURN_CARD", cardInstanceId: selectedCardId });
                           setSelectedCardId(null);
                         }
                       }}
-                      className="py-2.5 px-3 rounded-xl bg-[#25443a] hover:bg-[#2f574b] disabled:opacity-35 border border-[#57c7aa]/40 text-xs font-medium text-[#d8f7ee] cursor-pointer disabled:cursor-not-allowed"
+                      className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#7b3118] hover:bg-[#993f20] disabled:opacity-35 border border-[#eb9a52]/45 text-xs font-semibold text-[#ffd8b5] cursor-pointer disabled:cursor-not-allowed"
                     >
-                      普通弃置 (留2张)
+                      <Flame className="w-3.5 h-3.5" />
+                      {view.config.holdemDlc ? "永久烧毁 (留2张)" : "烧毁选中牌"}
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!isMyTurn}
-                      onClick={() => sendIntent({ type: "SKIP_BURN" })}
-                      className="py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 disabled:opacity-35 border border-white/15 text-xs font-medium text-[#e3e9e5] cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      跳过烧牌
-                    </button>
-                  )}
+                    {view.config.holdemDlc ? (
+                      <button
+                        type="button"
+                        disabled={!isMyTurn || !selectedCardId}
+                        title="不永久销毁，将选中底牌放入弃牌堆（洗牌后还能抽到），保留剩余 2 张底牌"
+                        onClick={() => {
+                          if (selectedCardId) {
+                            sendIntent({ type: "DISCARD_CARD", cardInstanceId: selectedCardId });
+                            setSelectedCardId(null);
+                          }
+                        }}
+                        className="py-2.5 px-3 rounded-xl bg-[#25443a] hover:bg-[#2f574b] disabled:opacity-35 border border-[#57c7aa]/40 text-xs font-medium text-[#d8f7ee] cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        普通弃置 (留2张)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!isMyTurn}
+                        onClick={() => sendIntent({ type: "SKIP_BURN" })}
+                        className="py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 disabled:opacity-35 border border-white/15 text-xs font-medium text-[#e3e9e5] cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        跳过烧牌
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1523,13 +1551,9 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               )}
 
               {view.phase === "SHOWDOWN" && (
-                <button
-                  type="button"
-                  onClick={() => sendIntent({ type: "CONTINUE_SHOWDOWN" })}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-[#b8922b] to-[#d4af37] hover:brightness-110 text-[#14171a] font-bold text-sm cursor-pointer"
-                >
-                  看完摊牌，继续下一阶段 →
-                </button>
+                <div className="py-2 text-center text-xs text-[#ffefb8]">
+                  🏆 请在上方摊牌区查看各方牌型，点击「继续下一阶段 →」推进
+                </div>
               )}
 
               {view.phase === "MARKET" && isMyTurn && (
@@ -1570,7 +1594,10 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             <span className="font-display text-sm font-bold text-[#f7f3e9]">牌局战报</span>
             <span className="font-mono-num text-[11px] text-[#9eb0a8]">{eventFeed.length} 条</span>
           </div>
-          <div className="velvet-scroll flex-1 overflow-y-auto p-3 space-y-1.5">
+          <div
+            ref={logContainerRef}
+            className="velvet-scroll flex-1 overflow-y-auto p-3 space-y-1.5"
+          >
             {eventFeed.length === 0 ? (
               <div className="py-8 text-center text-xs text-[#8fa39b]">等待牌局动态...</div>
             ) : (
@@ -1592,7 +1619,6 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 );
               })
             )}
-            <div ref={logEndRef} />
           </div>
         </aside>
       </div>

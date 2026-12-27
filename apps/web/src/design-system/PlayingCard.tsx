@@ -36,6 +36,7 @@ export function PlayingCard({
 }: PlayingCardProps) {
   const red = isRedSuit(suit);
   const rankLabel = suit === "wild" ? "百" : formatRank(rank);
+  const needsSixNineMark = rank === 6 || rank === 9;
   const suitColor = suit === "wild" ? "text-[#a68227]" : red ? "text-[#c83e37]" : "text-[#1a1d22]";
   const isMarket = kind === "market";
   const isCompact = size === "sm";
@@ -44,7 +45,8 @@ export function PlayingCard({
     <button
       type="button"
       onClick={onClick}
-      title={title && effectText ? `${title}：${effectText}` : effectText}
+      aria-label={faceDown ? "暗牌" : `${rankLabel}${suit}${title ? ` ${title}` : ""}`}
+      title={faceDown ? undefined : title && effectText ? `${title}：${effectText}` : effectText}
       className={[
         "group relative text-left select-none perspective-1000 transition-transform duration-300 ease-out focus:outline-none",
         SIZE_CLASSES[size],
@@ -59,8 +61,9 @@ export function PlayingCard({
           faceDown ? "rotate-y-180" : "",
         ].join(" ")}
       >
-        {/* FRONT FACE */}
+        {/* FRONT FACE (hidden from a11y/DOM when faceDown) */}
         <div
+          aria-hidden={faceDown}
           className={[
             "absolute inset-0 backface-hidden card-ivory overflow-hidden flex flex-col justify-between",
             SIZE_CLASSES[size],
@@ -68,98 +71,24 @@ export function PlayingCard({
             selected ? "ring-2 ring-[#e6c667] shadow-[0_0_26px_rgba(212,175,55,0.45)]" : "",
           ].join(" ")}
         >
-          {/* Subtle inner ornamental frame */}
-          <div
-            className={[
-              "pointer-events-none absolute inset-[5px] rounded-[8px] border",
-              isMarket ? "border-[#d4af37]/50" : "border-[#d9cfb9]/75",
-            ].join(" ")}
-          />
-
-          {/* Top index + optional market cost */}
-          <div className="relative z-10 flex items-start justify-between px-2.5 pt-2">
-            <div className={`flex flex-col items-center leading-none ${suitColor}`}>
-              <span
+          {!faceDown && (
+            <>
+              {/* Subtle inner ornamental frame */}
+              <div
                 className={[
-                  "font-display font-bold tracking-tight",
-                  isCompact ? "text-sm" : "text-xl",
+                  "pointer-events-none absolute inset-[5px] rounded-[8px] border",
+                  isMarket ? "border-[#d4af37]/50" : "border-[#d9cfb9]/75",
                 ].join(" ")}
-              >
-                {rankLabel}
-              </span>
-              <SuitIcon
-                suit={suit}
-                className={isCompact ? "w-2.5 h-2.5 mt-0.5" : "w-3.5 h-3.5 mt-0.5"}
               />
-            </div>
 
-            {isMarket && !isCompact && (
-              <div className="flex items-center gap-1">
-                {typeof cost === "number" && (
-                  <span className="font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[#1a1d22] text-[#e6c667] border border-[#d4af37]/50 shadow-sm">
-                    {cost}₵
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Center Emblem */}
-          <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-2.5 py-0.5">
-            {isMarket && !isCompact ? (
-              <div className="flex flex-col items-center text-center w-full">
-                <div className="w-7 h-7 rounded-full bg-gradient-to-b from-[#d4af37]/20 to-[#d4af37]/5 border border-[#d4af37]/45 flex items-center justify-center mb-1 shrink-0">
-                  <SuitIcon suit={suit} className={`w-3.5 h-3.5 ${suitColor}`} />
-                </div>
-                {title && (
-                  <div className="font-display font-bold text-[11.5px] text-[#1a1d22] leading-tight">
-                    {title}
-                  </div>
-                )}
-                {effectText && (
-                  <p className="mt-1 text-[10px] leading-[1.32] text-[#433e35] break-words w-full">
-                    {effectText}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="relative flex items-center justify-center">
-                <SuitIcon
-                  suit={suit}
-                  className={[
-                    suitColor,
-                    isCompact
-                      ? "w-6 h-6 opacity-90"
-                      : "w-12 h-12 opacity-90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
-                  ].join(" ")}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Bottom index or compact market footer */}
-          <div className="relative z-10 flex items-end justify-between px-2.5 pb-1.5">
-            {isMarket && !isCompact ? (
-              <>
-                <span className="inline-flex items-center gap-1 text-[9.5px] tracking-wider font-semibold text-[#9a7b24]">
-                  <Sparkles className="w-2.5 h-2.5" />
-                  市场牌
-                </span>
-                <span
-                  className={`inline-flex items-center gap-0.5 text-[11px] font-bold ${suitColor}`}
-                >
-                  {rankLabel}
-                  <SuitIcon suit={suit} className="w-2.5 h-2.5" />
-                </span>
-              </>
-            ) : (
-              <>
-                <span />
-                <div className={`flex flex-col items-center leading-none rotate-180 ${suitColor}`}>
+              {/* Top index + optional market cost */}
+              <div className="relative z-10 flex items-start justify-between px-2.5 pt-2">
+                <div className={`flex flex-col items-center leading-none ${suitColor}`}>
                   <span
                     className={[
                       "font-display font-bold tracking-tight",
                       isCompact ? "text-sm" : "text-xl",
+                      needsSixNineMark ? "underline decoration-1 underline-offset-2" : "",
                     ].join(" ")}
                   >
                     {rankLabel}
@@ -169,9 +98,91 @@ export function PlayingCard({
                     className={isCompact ? "w-2.5 h-2.5 mt-0.5" : "w-3.5 h-3.5 mt-0.5"}
                   />
                 </div>
-              </>
-            )}
-          </div>
+
+                {isMarket && !isCompact && (
+                  <div className="flex items-center gap-1">
+                    {typeof cost === "number" && (
+                      <span className="font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[#1a1d22] text-[#e6c667] border border-[#d4af37]/50 shadow-sm">
+                        {cost}₵
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Center Emblem */}
+              <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-2.5 py-0.5">
+                {isMarket && !isCompact ? (
+                  <div className="flex flex-col items-center text-center w-full">
+                    <div className="w-7 h-7 rounded-full bg-gradient-to-b from-[#d4af37]/20 to-[#d4af37]/5 border border-[#d4af37]/45 flex items-center justify-center mb-1 shrink-0">
+                      <SuitIcon suit={suit} className={`w-3.5 h-3.5 ${suitColor}`} />
+                    </div>
+                    {title && (
+                      <div className="font-display font-bold text-[11.5px] text-[#1a1d22] leading-tight">
+                        {title}
+                      </div>
+                    )}
+                    {effectText && (
+                      <p className="mt-1 text-[10px] leading-[1.32] text-[#433e35] break-words w-full">
+                        {effectText}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="relative flex items-center justify-center">
+                    <SuitIcon
+                      suit={suit}
+                      className={[
+                        suitColor,
+                        isCompact
+                          ? "w-6 h-6 opacity-90"
+                          : "w-12 h-12 opacity-90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
+                      ].join(" ")}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom index or compact market footer */}
+              <div className="relative z-10 flex items-end justify-between px-2.5 pb-1.5">
+                {isMarket && !isCompact ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-[9.5px] tracking-wider font-semibold text-[#9a7b24]">
+                      <Sparkles className="w-2.5 h-2.5" />
+                      市场牌
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-0.5 text-[11px] font-bold ${suitColor}`}
+                    >
+                      {rankLabel}
+                      <SuitIcon suit={suit} className="w-2.5 h-2.5" />
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span />
+                    <div
+                      className={`flex flex-col items-center leading-none rotate-180 ${suitColor}`}
+                    >
+                      <span
+                        className={[
+                          "font-display font-bold tracking-tight",
+                          isCompact ? "text-sm" : "text-xl",
+                          needsSixNineMark ? "underline decoration-1 underline-offset-2" : "",
+                        ].join(" ")}
+                      >
+                        {rankLabel}
+                      </span>
+                      <SuitIcon
+                        suit={suit}
+                        className={isCompact ? "w-2.5 h-2.5 mt-0.5" : "w-3.5 h-3.5 mt-0.5"}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* BACK FACE (Ornate Emerald & Gold Monogram) */}
