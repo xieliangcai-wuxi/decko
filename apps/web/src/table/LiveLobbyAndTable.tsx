@@ -167,7 +167,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const [roomInput, setRoomInput] = useState("VELVET-88");
   const [nameInput, setNameInput] = useState("牌手一号");
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [raiseAmount, setRaiseAmount] = useState(4);
+  const [raiseIncrement, setRaiseIncrement] = useState(2);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [handRankOpen, setHandRankOpen] = useState(false);
@@ -525,8 +525,13 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const isHost = view.hostPlayerId === view.self.playerId;
   const isMyTurn = view.activePlayerId === view.self.playerId;
   const callDiff = Math.max(0, view.highestBet - view.self.currentBet);
-  const minRaiseTo = Math.max(view.highestBet + 2, view.currentBlind + 2);
-  const effectiveRaise = Math.max(raiseAmount, minRaiseTo);
+  const isAllInCall = callDiff > 0 && view.self.chips > 0 && view.self.chips < callDiff;
+  const isZeroChips = view.self.chips <= 0;
+  const maxRaiseIncrement = Math.max(0, view.self.chips - callDiff);
+  const effectiveRaiseInc =
+    maxRaiseIncrement >= 1 ? Math.min(Math.max(1, raiseIncrement), maxRaiseIncrement) : 0;
+  const raiseTargetTotal = view.highestBet + effectiveRaiseInc;
+  const raiseActualPay = callDiff + effectiveRaiseInc;
 
   /* 2. Lobby Waiting Room */
   if (view.phase === "LOBBY") {
@@ -1300,39 +1305,78 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
               {view.phase === "BETTING" && (
                 <>
-                  <div className="rounded-xl bg-black/30 border border-white/5 px-3 py-2">
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="text-[#b6c2bd]">加注至</span>
-                      <span className="font-mono-num font-bold text-[#f7f3e9]">
-                        {effectiveRaise} ₵
-                      </span>
+                  {(isZeroChips || isAllInCall) && (
+                    <div className="rounded-xl bg-[#d4af37]/12 border border-[#d4af37]/40 px-3 py-2 text-[11px] text-[#ffefb8] leading-relaxed">
+                      {isZeroChips
+                        ? "💡 当前筹码为 0：你不会被淘汰，仍可免费留场摊牌；"
+                        : `💡 筹码不足全额跟注（差 ${callDiff}₵）：点击左侧按钮将自动「全下（All-In）」投入剩余 ${view.self.chips}₵ 留场摊牌；`}
+                      {!view.self.hasLoan && "也可先点「借贷 +15₵」救急！"}
                     </div>
-                    <input
-                      type="range"
-                      min={minRaiseTo}
-                      max={Math.max(minRaiseTo, view.self.chips + view.self.currentBet)}
-                      value={effectiveRaise}
-                      onChange={(e) => setRaiseAmount(Number(e.target.value))}
-                      className="w-full accent-[#d4af37] cursor-pointer"
-                    />
-                  </div>
+                  )}
+
+                  {maxRaiseIncrement >= 1 ? (
+                    <div className="rounded-xl bg-black/30 border border-white/5 px-3 py-2">
+                      <div className="flex items-center justify-between text-xs mb-1">
+                        <span className="text-[#b6c2bd]">
+                          加注增量{" "}
+                          <span className="font-mono-num text-[#ffe27a]">
+                            +{effectiveRaiseInc}₵
+                          </span>
+                        </span>
+                        <span className="font-mono-num text-[11px] text-[#dce4e0]">
+                          升至 {raiseTargetTotal}₵（实付 {raiseActualPay}₵）
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={maxRaiseIncrement}
+                        value={effectiveRaiseInc}
+                        onChange={(e) => setRaiseIncrement(Number(e.target.value))}
+                        className="w-full accent-[#d4af37] cursor-pointer"
+                      />
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-black/25 border border-white/5 px-3 py-1.5 text-[11px] text-[#9eb0a8] text-center">
+                      当前筹码不足以继续加注（可选择{isAllInCall ? "全下跟注" : "跟注"}、弃牌
+                      {!view.self.hasLoan ? "或借贷" : ""}）
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       disabled={!isMyTurn}
+                      title={
+                        isAllInCall
+                          ? `全下（All-In）：投入剩余全部 ${view.self.chips}₵ 留在底池参与摊牌`
+                          : isZeroChips
+                            ? "0 筹码免费留场参与摊牌"
+                            : "补足当前最高注并留在牌局中"
+                      }
                       onClick={() => sendIntent({ type: "CALL" })}
-                      className="py-2.5 px-3 rounded-xl bg-[#184c3e] hover:bg-[#1f604e] disabled:opacity-35 border border-[#57c7aa]/35 text-xs font-semibold text-[#f7f3e9] cursor-pointer disabled:cursor-not-allowed"
+                      className={[
+                        "py-2.5 px-3 rounded-xl disabled:opacity-35 border text-xs font-semibold cursor-pointer disabled:cursor-not-allowed",
+                        isAllInCall
+                          ? "bg-[#8c3a1f] hover:bg-[#a84625] border-[#ffb87a]/55 text-[#fff0db]"
+                          : "bg-[#184c3e] hover:bg-[#1f604e] border-[#57c7aa]/35 text-[#f7f3e9]",
+                      ].join(" ")}
                     >
-                      {callDiff === 0 ? "过牌 / 跟注" : `跟注 ${callDiff}₵`}
+                      {callDiff === 0
+                        ? "过牌 / 0₵ 跟注"
+                        : isZeroChips
+                          ? "免费留场 (0₵)"
+                          : isAllInCall
+                            ? `全下跟注 (${view.self.chips}₵)`
+                            : `跟注 ${callDiff}₵`}
                     </button>
                     <button
                       type="button"
-                      disabled={!isMyTurn || view.self.chips <= callDiff}
-                      onClick={() => sendIntent({ type: "RAISE", amount: effectiveRaise })}
+                      disabled={!isMyTurn || maxRaiseIncrement < 1}
+                      onClick={() => sendIntent({ type: "RAISE", amount: effectiveRaiseInc })}
                       className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#b8922b] to-[#d4af37] hover:brightness-110 disabled:opacity-35 text-xs font-bold text-[#14171a] cursor-pointer disabled:cursor-not-allowed"
                     >
-                      加注至 {effectiveRaise}₵
+                      {maxRaiseIncrement >= 1 ? `加注 +${effectiveRaiseInc}₵` : "筹码不足加注"}
                     </button>
                     <button
                       type="button"
