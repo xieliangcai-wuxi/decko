@@ -376,7 +376,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
   useEffect(() => {
     if (!roundOutcome) return;
-    const timer = window.setTimeout(() => setRoundOutcome(null), 3500);
+    const timer = window.setTimeout(() => setRoundOutcome(null), 2600);
     return () => window.clearTimeout(timer);
   }, [roundOutcome]);
 
@@ -875,21 +875,22 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
         </div>
       </header>
 
-      {/* Round Win / Loss Highlight Banner (z-[60] above modals so close always works) */}
+      {/* Round Win / Loss Highlight Banner (z-[60], 2.6s auto-dismiss, click anywhere or button to close) */}
       {roundOutcome && (
-        <output
+        <div
           key={roundOutcome.id}
+          aria-label="本轮胜负结果"
           className={[
-            "animate-stage-alert fixed top-24 left-1/2 z-[60] w-[92vw] max-w-lg rounded-3xl px-6 py-4 shadow-[0_20px_60px_rgba(0,0,0,0.8)] backdrop-blur-md border-2 flex items-center justify-between gap-4",
+            "animate-stage-alert fixed top-20 left-1/2 z-[60] w-[92vw] max-w-lg rounded-3xl px-5 py-3.5 shadow-[0_20px_60px_rgba(0,0,0,0.85)] backdrop-blur-md border-2 flex items-center justify-between gap-3",
             roundOutcome.youWon
               ? "bg-gradient-to-r from-[#3a2c0a]/95 via-[#5c4512]/95 to-[#3a2c0a]/95 border-[#ffe27a] text-[#fff6d6]"
               : "bg-gradient-to-r from-[#241317]/95 via-[#381b21]/95 to-[#241317]/95 border-[#e67373]/80 text-[#ffe0e0]",
           ].join(" ")}
         >
-          <div className="flex items-center gap-3.5">
+          <div className="flex items-center gap-3 min-w-0">
             <div
               className={[
-                "w-11 h-11 rounded-full flex items-center justify-center shrink-0 border",
+                "w-10 h-10 rounded-full flex items-center justify-center shrink-0 border",
                 roundOutcome.youWon
                   ? "bg-[#d4af37]/30 border-[#ffe27a]"
                   : "bg-[#b83b3b]/30 border-[#e67373]/70",
@@ -897,32 +898,32 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             >
               <Trophy
                 className={
-                  roundOutcome.youWon ? "w-6 h-6 text-[#ffe27a]" : "w-6 h-6 text-[#ff9c9c]"
+                  roundOutcome.youWon ? "w-5 h-5 text-[#ffe27a]" : "w-5 h-5 text-[#ff9c9c]"
                 }
               />
             </div>
-            <div>
-              <div className="font-display text-lg font-bold tracking-wide">
+            <div className="min-w-0">
+              <div className="font-display text-base font-bold tracking-wide truncate">
                 {roundOutcome.youWon
                   ? `🎉 本轮你赢了！获得底池 +${roundOutcome.amount}₵`
                   : `本轮落败 · ${roundOutcome.winnersText} 赢走 ${roundOutcome.amount}₵`}
               </div>
-              <div className="text-xs opacity-85 mt-0.5">
+              <div className="text-[11px] opacity-85 mt-0.5">
                 {roundOutcome.youWon
-                  ? "筹码已入账，继续保持优势！"
-                  : "未弃牌落败的牌手将获得地下牌市补强机会"}
+                  ? "筹码已入账（2.6 秒后自动关闭）"
+                  : "未弃牌落败者即将进地下牌市（2.6 秒后自动关闭）"}
               </div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setRoundOutcome(null)}
-            aria-label="关闭胜负提示"
-            className="p-1.5 rounded-full hover:bg-white/10 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-semibold cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
+            关闭
           </button>
-        </output>
+        </div>
       )}
 
       {/* Unified Velvet-Gold Stage Transition Alert Banner (bottom-anchored so it NEVER blocks header or seats) */}

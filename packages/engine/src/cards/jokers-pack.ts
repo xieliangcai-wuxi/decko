@@ -30,8 +30,14 @@ function getActor(ctx: CardHookContext) {
   return ctx.state.players.find((player) => player.playerId === ctx.actorId);
 }
 
+function effectiveCards(ctx: CardHookContext) {
+  const hand = getActor(ctx)?.hand ?? [];
+  const community = ctx.state.communityCards ?? [];
+  return community.length > 0 ? [...hand, ...community] : hand;
+}
+
 function handSize(ctx: CardHookContext): number {
-  return getActor(ctx)?.hand.length ?? 0;
+  return effectiveCards(ctx).length;
 }
 
 function deckSize(ctx: CardHookContext): number {
@@ -47,7 +53,7 @@ function equippedJokerCount(ctx: CardHookContext): number {
 }
 
 function suitCount(ctx: CardHookContext, suit: "hearts" | "spades"): number {
-  return getActor(ctx)?.hand.filter((card) => card.suit === suit).length ?? 0;
+  return effectiveCards(ctx).filter((card) => card.suit === suit).length;
 }
 
 function joker(
