@@ -24,7 +24,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { soundEngine } from "../audio/soundEngine";
 import { DeckInspectorModal } from "../components/DeckInspectorModal";
 import { HandRankModal } from "../components/HandRankModal";
@@ -122,6 +122,36 @@ function sortCardsByRankDesc(cards: readonly CardInstance[]): CardInstance[] {
   });
 }
 
+const WILD_MARKET_DISCOUNTS: Record<string, number> = {
+  "red-free-market": 3,
+  "blue-market-spree": 5,
+};
+
+function getWildMarketDiscount(wildCardId: string | undefined): number {
+  return wildCardId === undefined ? 0 : (WILD_MARKET_DISCOUNTS[wildCardId] ?? 0);
+}
+
+/** Mirrors the reducer's BUY price pipeline for the modifiers exposed on PlayerView. */
+function getEffectiveMarketCost(
+  baseCost: number,
+  marketSubsidy: number,
+  wildMarketDiscount: number,
+): number {
+  return Math.max(
+    0,
+    Math.max(0, Math.trunc(baseCost)) -
+      Math.max(0, Math.trunc(marketSubsidy)) -
+      Math.max(0, wildMarketDiscount),
+  );
+}
+
+let uiNotificationSeq = 0;
+
+function nextUiNotificationId(): number {
+  uiNotificationSeq += 1;
+  return uiNotificationSeq;
+}
+
 interface SeatActionBadge {
   text: string;
   tone: "gold" | "emerald" | "amber" | "purple" | "red";
@@ -197,6 +227,8 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     youWon: boolean;
     winnersText: string;
     amount: number;
+    yourPayout: number;
+    youFolded: boolean;
   } | null>(null);
   const [handOrder, setHandOrder] = useState<string[]>([]);
   const [dragCardId, setDragCardId] = useState<string | null>(null);
@@ -205,6 +237,70 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const prevMyTurnRef = useRef<boolean>(false);
   const prevStageKeyRef = useRef<string | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const managedTimeoutIdsRef = useRef<Set<number>>(new Set());
+  const badgeRemovalTimersRef = useRef<Map<string, number>>(new Map());
+  const stageAlertTimerRef = useRef<number | null>(null);
+  const copiedRoomTimerRef = useRef<number | null>(null);
+
+  const clearManagedTimeouts = useCallback(() => {
+    for (const timeoutId of managedTimeoutIdsRef.current) {
+      window.clearTimeout(timeoutId);
+    }
+    managedTimeoutIdsRef.current.clear();
+    badgeRemovalTimersRef.current.clear();
+  }, []);
+
+  const scheduleManagedTimeout = useCallback((callback: () => void, delay: number): number => {
+    const timeoutId = window.setTimeout(() => {
+      managedTimeoutIdsRef.current.delete(timeoutId);
+      callback();
+    }, delay);
+    managedTimeoutIdsRef.current.add(timeoutId);
+    return timeoutId;
+  }, []);
+
+  const activeRoomId = view?.roomId ?? null;
+
+  // Reset every room-scoped state machine when leaving a room or switching tables.
+  useEffect(() => {
+    void activeRoomId;
+    prevEventIdRef.current = null;
+    prevStageKeyRef.current = null;
+    prevMyTurnRef.current = false;
+    prevPotRef.current = 0;
+    stageAlertTimerRef.current = null;
+    copiedRoomTimerRef.current = null;
+    setRoundOutcome(null);
+    setStageAlert(null);
+    setActiveTriggerBadges({});
+    setHandOrder([]);
+    setSelectedCardId(null);
+    setDragCardId(null);
+    setDismissedFoldKey(null);
+    setPotDelta(null);
+    setPotPulseKey(0);
+    setMarketPeekOpen(false);
+    setMarketMinimized(false);
+    setCopiedRoom(false);
+    setDeckOpen(false);
+    setHandRankOpen(false);
+    setManualOpen(false);
+    setRaiseIncrement(2);
+    return () => {
+      clearManagedTimeouts();
+    };
+  }, [activeRoomId, clearManagedTimeouts]);
+
+  const myMarketTurnKey =
+    view !== null && view.phase === "MARKET" && view.activePlayerId === view.self.playerId
+      ? `${view.roomId}:${view.round}`
+      : null;
+
+  useEffect(() => {
+    if (myMarketTurnKey !== null) {
+      setMarketMinimized(false);
+    }
+  }, [myMarketTurnKey]);
 
   const toggleMute = () => {
     setMuted((prev) => {
@@ -215,7 +311,10 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   };
 
   useEffect(() => {
-    if (eventFeed.length === 0) return;
+    if (eventFeed.length === 0) {
+      prevEventIdRef.current = null;
+      return;
+    }
     const prevIdx = prevEventIdRef.current
       ? eventFeed.findIndex((item) => item.id === prevEventIdRef.current)
       : -1;
@@ -238,11 +337,20 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
         const names = item.event.winnerIds.map(
           (id) => all.find((p) => p.playerId === id)?.displayName ?? "牌手",
         );
+        const winnerIds = item.event.winnerIds;
+        const winnerIndex = winnerIds.indexOf(view.self.playerId);
+        const baseShare =
+          winnerIds.length > 0 ? Math.floor(item.event.amount / winnerIds.length) : 0;
+        const remainder =
+          winnerIds.length > 0 ? item.event.amount - baseShare * winnerIds.length : 0;
+        const yourPayout = winnerIndex >= 0 ? baseShare + (winnerIndex < remainder ? 1 : 0) : 0;
         setRoundOutcome({
-          id: Date.now(),
-          youWon: item.event.winnerIds.includes(view.self.playerId),
+          id: nextUiNotificationId(),
+          youWon: winnerIndex >= 0,
           winnersText: names.join(" / "),
           amount: item.event.amount,
+          yourPayout,
+          youFolded: view.self.folded,
         });
         soundEngine.play("win");
         playedWin = true;
@@ -258,16 +366,24 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
     if (comboTriggers.length > 0) {
       comboTriggers.forEach((trig, comboIdx) => {
-        window.setTimeout(() => {
+        scheduleManagedTimeout(() => {
           soundEngine.playComboPop(comboIdx);
           setActiveTriggerBadges((prev) => ({ ...prev, [trig.id]: trig.badge }));
-          window.setTimeout(() => {
+          const previousRemovalId = badgeRemovalTimersRef.current.get(trig.id);
+          if (previousRemovalId !== undefined) {
+            window.clearTimeout(previousRemovalId);
+            managedTimeoutIdsRef.current.delete(previousRemovalId);
+          }
+          const removalId = scheduleManagedTimeout(() => {
+            badgeRemovalTimersRef.current.delete(trig.id);
             setActiveTriggerBadges((prev) => {
+              if (!(trig.id in prev)) return prev;
               const next = { ...prev };
               delete next[trig.id];
               return next;
             });
           }, 1300);
+          badgeRemovalTimersRef.current.set(trig.id, removalId);
         }, comboIdx * 200);
       });
     }
@@ -302,7 +418,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
           break;
       }
     }
-  }, [eventFeed, view]);
+  }, [eventFeed, view, scheduleManagedTimeout]);
 
   useEffect(() => {
     const isNowMyTurn =
@@ -312,9 +428,6 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
       view.activePlayerId === view.self.playerId;
     if (isNowMyTurn && !prevMyTurnRef.current) {
       soundEngine.play("turn");
-      if (view?.phase === "MARKET") {
-        setMarketMinimized(false);
-      }
     }
     prevMyTurnRef.current = isNowMyTurn;
   }, [view]);
@@ -326,11 +439,19 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
       if (currentPot > prevPot) {
         const diff = currentPot - prevPot;
         setPotPulseKey((k) => k + 1);
-        setPotDelta({ id: Date.now(), amount: diff });
+        setPotDelta({ id: nextUiNotificationId(), amount: diff });
+      } else {
+        setPotDelta(null);
       }
       prevPotRef.current = currentPot;
     }
   }, [view?.pot]);
+
+  useEffect(() => {
+    if (!potDelta) return;
+    const timer = window.setTimeout(() => setPotDelta(null), 1200);
+    return () => window.clearTimeout(timer);
+  }, [potDelta]);
 
   useEffect(() => {
     if (!view || view.phase === "LOBBY") {
@@ -340,6 +461,8 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     const stageKey = `${view.round}-${view.phase}`;
     if (stageKey === prevStageKeyRef.current) return;
     prevStageKeyRef.current = stageKey;
+    setSelectedCardId(null);
+    setDragCardId(null);
 
     const isHoldem = view.config.holdemDlc;
     const subtitleMap: Record<PlayerView["phase"], string> = {
@@ -357,7 +480,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     };
 
     setStageAlert({
-      id: Date.now(),
+      id: nextUiNotificationId(),
       title:
         view.phase === "GAME_OVER"
           ? "终局结算"
@@ -370,11 +493,15 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             }`,
       subtitle: subtitleMap[view.phase],
     });
-    const timer = window.setTimeout(() => {
-      setStageAlert((cur) => (cur ? null : cur));
+    if (stageAlertTimerRef.current !== null) {
+      window.clearTimeout(stageAlertTimerRef.current);
+      managedTimeoutIdsRef.current.delete(stageAlertTimerRef.current);
+    }
+    stageAlertTimerRef.current = scheduleManagedTimeout(() => {
+      stageAlertTimerRef.current = null;
+      setStageAlert(null);
     }, 2600);
-    return () => window.clearTimeout(timer);
-  }, [view]);
+  }, [view, scheduleManagedTimeout]);
 
   useEffect(() => {
     if (!roundOutcome) return;
@@ -456,9 +583,19 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
   const handleCopyRoom = () => {
     if (!view) return;
-    void navigator.clipboard?.writeText(view.roomId);
+    const clipboard = navigator.clipboard;
+    if (clipboard?.writeText) {
+      void clipboard.writeText(view.roomId).catch(() => undefined);
+    }
     setCopiedRoom(true);
-    setTimeout(() => setCopiedRoom(false), 1500);
+    if (copiedRoomTimerRef.current !== null) {
+      window.clearTimeout(copiedRoomTimerRef.current);
+      managedTimeoutIdsRef.current.delete(copiedRoomTimerRef.current);
+    }
+    copiedRoomTimerRef.current = scheduleManagedTimeout(() => {
+      copiedRoomTimerRef.current = null;
+      setCopiedRoom(false);
+    }, 1500);
   };
 
   /* 1. Entry Screen: Create or Join Room */
@@ -671,7 +808,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     </span>
                   </div>
                   <p className="text-[11px] text-[#9eb0a8] mt-0.5 leading-relaxed">
-                    初始 10 张牌库 · 每轮抽 3 留 2 底牌 · 桌面 2–10 公共牌（Flop 3 张 → River 5
+                    初始 10 张牌库 · 每轮抽 3 留 2 底牌 · 桌面公共牌 3→5 张（Flop 3 张 → River 5
                     张两街下注）
                   </p>
                 </div>
@@ -850,6 +987,33 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     );
   }
 
+  const isMarketShopping = view.phase === "MARKET" && isMyTurn;
+  const wildMarketDiscount = getWildMarketDiscount(view.activeWildCard?.id);
+  const isSelfAllIn =
+    view.self.chips <= 0 &&
+    !view.self.folded &&
+    (view.phase === "BETTING" || view.phase === "SHOWDOWN");
+  const selectedCard =
+    selectedCardId === null
+      ? undefined
+      : view.self.hand.find((card) => card.instanceId === selectedCardId);
+  let marketSubtitle = "随时提前规划购买目标；轮到你进商店时即可直接点击购买";
+  if (isMarketShopping) {
+    const discountNotes: string[] = [];
+    if (view.self.marketSubsidy > 0) {
+      discountNotes.push(`🎁 落败补贴 -${view.self.marketSubsidy}₵`);
+    }
+    if (wildMarketDiscount > 0) {
+      discountNotes.push(
+        `🔥 特殊回合「${view.activeWildCard?.name ?? ""}」额外 -${wildMarketDiscount}₵（含特殊回合折扣）`,
+      );
+    }
+    marketSubtitle =
+      discountNotes.length > 0
+        ? `${discountNotes.join(" + ")}，已计入下方实付价（可与小丑折扣叠加）；点击可负担卡牌购买`
+        : "点击任意可负担的市场牌或小丑牌直接购买；可随时先收起查看桌面";
+  }
+
   /* 3. Live 12-Round Multiplayer Table */
   return (
     <div className="min-h-screen velvet-felt flex flex-col">
@@ -1000,13 +1164,17 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             <div className="min-w-0">
               <div className="font-display text-base font-bold tracking-wide truncate">
                 {roundOutcome.youWon
-                  ? `🎉 本轮你赢了！获得底池 +${roundOutcome.amount}₵`
+                  ? `🎉 本轮你赢了！获得底池 +${roundOutcome.yourPayout}₵`
                   : `本轮落败 · ${roundOutcome.winnersText} 赢走 ${roundOutcome.amount}₵`}
               </div>
               <div className="text-[11px] opacity-85 mt-0.5">
                 {roundOutcome.youWon
-                  ? "筹码已入账（2.6 秒后自动关闭）"
-                  : "未弃牌落败者即将进地下牌市（2.6 秒后自动关闭）"}
+                  ? roundOutcome.amount > roundOutcome.yourPayout
+                    ? `平分底池 ${roundOutcome.amount}₵，你的份额已入账（2.6 秒后自动关闭）`
+                    : "筹码已入账（2.6 秒后自动关闭）"
+                  : roundOutcome.youFolded
+                    ? "你已弃牌，本轮无法进入地下牌市（2.6 秒后自动关闭）"
+                    : "未弃牌落败者即将进地下牌市（2.6 秒后自动关闭）"}
               </div>
             </div>
           </div>
@@ -1058,6 +1226,10 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             {view.opponents.map((opp) => {
               const isOppTurn = view.activePlayerId === opp.playerId;
               const badge = seatBadges.get(opp.playerId);
+              const isOppAllIn =
+                opp.chips <= 0 &&
+                !opp.folded &&
+                (view.phase === "BETTING" || view.phase === "SHOWDOWN");
               return (
                 <div
                   key={opp.playerId}
@@ -1091,11 +1263,13 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/5 text-[#b7c4be]">
                         {opp.folded
                           ? "已弃牌"
-                          : isOppTurn
-                            ? "思考中..."
-                            : opp.currentBet > 0
-                              ? `已注 ${opp.currentBet}₵`
-                              : `牌库 ${opp.deckCount}`}
+                          : isOppAllIn
+                            ? "全下"
+                            : isOppTurn
+                              ? "思考中..."
+                              : opp.currentBet > 0
+                                ? `已注 ${opp.currentBet}₵`
+                                : `牌库 ${opp.deckCount}`}
                       </span>
                     </div>
                   </div>
@@ -1186,7 +1360,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     : "bg-[#152e52]/80 border-[#79b8ff]/65 text-[#e0f0ff]",
                 ].join(" ")}
               >
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                   <span
                     className={[
                       "px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0",
@@ -1198,7 +1372,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     {view.activeWildCard.tier === "red" ? "红色特殊回合" : "蓝色高奖回合"}
                   </span>
                   <span className="font-bold">{view.activeWildCard.name}</span>
-                  <span className="opacity-90">· {view.activeWildCard.effectText}</span>
+                  <span className="opacity-90 break-words">· {view.activeWildCard.effectText}</span>
                 </div>
               </div>
             )}
@@ -1206,10 +1380,11 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             {/* Hold'em DLC Community Cards Board (Flop 3 -> River 5) */}
             {view.config.holdemDlc && view.communityCards.length > 0 && (
               <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-black/30 border border-[#d4af37]/35 px-4 py-3 flex flex-col items-center gap-2">
-                <div className="w-full flex items-center justify-between text-[11px] text-[#c7d6cf]">
+                <div className="w-full flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#c7d6cf]">
                   <span className="font-semibold text-[#f5df9c]">
-                    公共牌区（2–10 公共牌 ·{" "}
-                    {view.communityCards.length >= 5 ? "河牌圈 5/5 已全翻" : "翻牌圈 3/5"}）
+                    {`公共牌区（${
+                      view.communityCards.length >= 5 ? "河牌圈 5/5 已全翻" : "翻牌圈 3/5"
+                    }）`}
                   </span>
                   <span className="text-[#9eb0a8]">2 张底牌 + 5 张公共牌 → 7 选 5 最佳牌型</span>
                 </div>
@@ -1294,6 +1469,30 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   </button>
                 </div>
 
+                {view.config.holdemDlc && view.communityCards.length > 0 && (
+                  <div className="rounded-xl bg-black/30 border border-[#d4af37]/25 px-3 py-2.5">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#f5df9c]">
+                        摊牌公共牌 · {view.communityCards.length} 张
+                      </span>
+                      <span className="text-[#9eb0a8]">
+                        每位玩家用 2 张底牌 + 公共牌，合计选最佳 5 张定牌型
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      {view.communityCards.map((card) => (
+                        <PlayingCard
+                          key={`showdown-board-${card.instanceId}`}
+                          rank={card.rank}
+                          suit={card.suit}
+                          kind={card.kind}
+                          size="sm"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {view.showdown.entries.map((entry) => (
                     <div
@@ -1326,6 +1525,17 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                           {toChineseHandCategory(entry.handCategoryName)}
                         </span>
                       </div>
+                      {view.config.holdemDlc && (
+                        <div className="flex flex-wrap items-center justify-center gap-1.5 text-center text-[10px] leading-relaxed text-[#9eb0a8]">
+                          <span className="rounded bg-[#d4af37]/15 px-1.5 py-0.5 text-[#f5df9c]">
+                            底牌 {entry.revealedHand.length} 张
+                          </span>
+                          <span>
+                            + 公共牌 {view.communityCards.length} 张 → 合计{" "}
+                            {entry.revealedHand.length + view.communityCards.length} 选 5 最佳牌型
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-center -space-x-2">
                         {entry.revealedHand.map((card) => (
                           <PlayingCard
@@ -1500,7 +1710,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               {/* Hand Reorder & Auto-Sort Toolbar */}
               <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#9eb0a8]">
                 <span>支持直接拖拽手牌换位</span>
-                {selectedCardId && (
+                {selectedCard && (
                   <>
                     <button
                       type="button"
@@ -1539,6 +1749,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 <div>
                   <div className="text-xs text-[#9eb0a8]">
                     {view.self.displayName} {view.self.hasLoan ? "· 已借贷" : ""}
+                    {isSelfAllIn ? " · 全下" : ""}
                   </div>
                   <div className="font-mono-num text-2xl font-bold text-[#e6c667]">
                     {view.self.chips} ₵
@@ -1552,7 +1763,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
               {view.phase === "BURN" && (
                 <div className="flex flex-col gap-2">
-                  {isMyTurn && !selectedCardId && (
+                  {isMyTurn && !selectedCard && (
                     <div className="text-[11px] text-[#ffe27a] text-center">
                       👆 请先点击左侧一张手牌再操作
                     </div>
@@ -1560,15 +1771,18 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={!isMyTurn || !selectedCardId}
+                      disabled={!isMyTurn || !selectedCard}
                       title={
                         view.config.holdemDlc
                           ? "永久删除选中底牌（触发烧牌小丑），保留剩余 2 张底牌"
                           : "永久删除选中手牌并补抽 1 张新牌"
                       }
                       onClick={() => {
-                        if (selectedCardId) {
-                          sendIntent({ type: "BURN_CARD", cardInstanceId: selectedCardId });
+                        if (selectedCard) {
+                          sendIntent({
+                            type: "BURN_CARD",
+                            cardInstanceId: selectedCard.instanceId,
+                          });
                           setSelectedCardId(null);
                         }
                       }}
@@ -1580,11 +1794,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     {view.config.holdemDlc ? (
                       <button
                         type="button"
-                        disabled={!isMyTurn || !selectedCardId}
+                        disabled={!isMyTurn || !selectedCard}
                         title="不永久销毁，将选中底牌放入弃牌堆（洗牌后还能抽到），保留剩余 2 张底牌"
                         onClick={() => {
-                          if (selectedCardId) {
-                            sendIntent({ type: "DISCARD_CARD", cardInstanceId: selectedCardId });
+                          if (selectedCard) {
+                            sendIntent({
+                              type: "DISCARD_CARD",
+                              cardInstanceId: selectedCard.instanceId,
+                            });
                             setSelectedCardId(null);
                           }
                         }}
@@ -1779,27 +1996,24 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
       {/* Market Modal: buyable when it's your MARKET turn (unless minimized to view table), or read-only peek anytime */}
       {((view.phase === "MARKET" && isMyTurn && !marketMinimized) || marketPeekOpen) && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          aria-label="地下牌市"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        >
           <div className="w-full max-w-4xl rounded-3xl bg-gradient-to-b from-[#102e26] to-[#081b16] border border-[#d4af37]/50 p-6 shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
               <div className="flex items-center gap-2.5">
                 <ShoppingBag className="w-5 h-5 text-[#e6c667]" />
                 <div>
                   <h3 className="font-display text-xl font-bold text-[#f7f3e9]">
-                    {view.phase === "MARKET" && isMyTurn
+                    {isMarketShopping
                       ? `地下牌市 · 选择 1 张补强（当前筹码 ${view.self.chips}₵）`
                       : `地下牌市预览（当前货架 · 你的筹码 ${view.self.chips}₵）`}
                   </h3>
-                  <p className="text-xs text-[#9eb0a8]">
-                    {view.phase === "MARKET" && isMyTurn
-                      ? view.self.marketSubsidy > 0
-                        ? `🎁 本轮落败牌型为你补贴减免 -${view.self.marketSubsidy}₵（可与小丑折扣叠加）；点击可负担卡牌购买`
-                        : "点击任意可负担的市场牌或小丑牌直接购买；可随时先收起查看桌面"
-                      : "随时提前规划购买目标；轮到你进商店时即可直接点击购买"}
-                  </p>
+                  <p className="text-xs text-[#9eb0a8]">{marketSubtitle}</p>
                 </div>
               </div>
-              {view.phase === "MARKET" && isMyTurn ? (
+              {isMarketShopping ? (
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -1840,19 +2054,19 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 <div className="text-xs text-[#b6c2bd] mb-3">超自然市场牌</div>
                 <div className="flex flex-wrap justify-center gap-4">
                   {view.marketCards.map((card) => {
-                    const effectiveCost =
-                      view.phase === "MARKET" && isMyTurn
-                        ? Math.max(0, (card.cost ?? 0) - view.self.marketSubsidy)
-                        : (card.cost ?? 0);
+                    const baseCost = Math.max(0, Math.trunc(card.cost ?? 0));
+                    const effectiveCost = isMarketShopping
+                      ? getEffectiveMarketCost(
+                          baseCost,
+                          view.self.marketSubsidy,
+                          wildMarketDiscount,
+                        )
+                      : baseCost;
                     const affordable = effectiveCost <= view.self.chips;
-                    const canBuy = view.phase === "MARKET" && isMyTurn && affordable;
+                    const canBuy = isMarketShopping && affordable;
                     return (
                       <div key={card.instanceId} className="relative flex flex-col items-center">
-                        <div
-                          className={
-                            !affordable && view.phase === "MARKET" && isMyTurn ? "opacity-45" : ""
-                          }
-                        >
+                        <div className={!affordable && isMarketShopping ? "opacity-45" : ""}>
                           <PlayingCard
                             rank={card.rank}
                             suit={card.suit}
@@ -1875,12 +2089,15 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             }
                           />
                         </div>
-                        {view.phase === "MARKET" && isMyTurn && view.self.marketSubsidy > 0 && (
-                          <span className="mt-1 text-[10px] text-[#7ae6c8]">
-                            补贴价 {effectiveCost}₵（原价 {card.cost ?? 0}₵）
-                          </span>
-                        )}
-                        {!affordable && view.phase === "MARKET" && isMyTurn && (
+                        {isMarketShopping &&
+                          (view.self.marketSubsidy > 0 || wildMarketDiscount > 0) && (
+                            <span className="mt-1 max-w-[160px] text-center text-[10px] leading-tight text-[#7ae6c8]">
+                              {view.self.marketSubsidy > 0 ? "补贴价" : "实付"} {effectiveCost}₵
+                              {wildMarketDiscount > 0 ? "（含特殊回合折扣）" : ""} · 原价 {baseCost}
+                              ₵
+                            </span>
+                          )}
+                        {!affordable && isMarketShopping && (
                           <span className="mt-0.5 text-[10px] text-[#e69a9a]">筹码不足</span>
                         )}
                       </div>
@@ -1893,19 +2110,19 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 <div className="text-xs text-[#b6c2bd] mb-3">规则改写小丑牌</div>
                 <div className="flex flex-wrap justify-center gap-4">
                   {view.marketJokers.map((joker) => {
-                    const effectiveCost =
-                      view.phase === "MARKET" && isMyTurn
-                        ? Math.max(0, joker.cost - view.self.marketSubsidy)
-                        : joker.cost;
+                    const baseCost = Math.max(0, Math.trunc(joker.cost));
+                    const effectiveCost = isMarketShopping
+                      ? getEffectiveMarketCost(
+                          baseCost,
+                          view.self.marketSubsidy,
+                          wildMarketDiscount,
+                        )
+                      : baseCost;
                     const affordable = effectiveCost <= view.self.chips;
-                    const canBuy = view.phase === "MARKET" && isMyTurn && affordable;
+                    const canBuy = isMarketShopping && affordable;
                     return (
                       <div key={joker.instanceId} className="relative flex flex-col items-center">
-                        <div
-                          className={
-                            !affordable && view.phase === "MARKET" && isMyTurn ? "opacity-45" : ""
-                          }
-                        >
+                        <div className={!affordable && isMarketShopping ? "opacity-45" : ""}>
                           <JokerCard
                             defId={joker.defId}
                             name={joker.name}
@@ -1927,12 +2144,15 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             }
                           />
                         </div>
-                        {view.phase === "MARKET" && isMyTurn && view.self.marketSubsidy > 0 && (
-                          <span className="mt-1 text-[10px] text-[#7ae6c8]">
-                            补贴价 {effectiveCost}₵（原价 {joker.cost}₵）
-                          </span>
-                        )}
-                        {!affordable && view.phase === "MARKET" && isMyTurn && (
+                        {isMarketShopping &&
+                          (view.self.marketSubsidy > 0 || wildMarketDiscount > 0) && (
+                            <span className="mt-1 max-w-[160px] text-center text-[10px] leading-tight text-[#7ae6c8]">
+                              {view.self.marketSubsidy > 0 ? "补贴价" : "实付"} {effectiveCost}₵
+                              {wildMarketDiscount > 0 ? "（含特殊回合折扣）" : ""} · 原价 {baseCost}
+                              ₵
+                            </span>
+                          )}
+                        {!affordable && isMarketShopping && (
                           <span className="mt-0.5 text-[10px] text-[#e69a9a]">筹码不足</span>
                         )}
                       </div>

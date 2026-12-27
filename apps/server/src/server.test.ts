@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import type { DomainEvent, PlayerView } from "@decko/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { type RawData, WebSocket } from "ws";
+import { RoomManager } from "./room-manager.js";
 import { createDeckoServer } from "./ws-server.js";
 
 const EXPECTED_BOT_NAMES = ["阿杰 · AI", "苏晚 · AI", "陆沉 · AI", "林溪 · AI"];
@@ -196,6 +197,16 @@ function expectType<T extends MessageType>(
   expect(message.type).toBe(type);
 }
 
+async function waitForCondition(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error("Timed out waiting for server condition.");
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function isPrivateDealtView(message: MessageOf<"GAME_VIEW">): boolean {
   const { view } = message;
   return (
@@ -291,5 +302,174 @@ describe("DECKO WebSocket server", () => {
     );
     expect(schemaError.code).toBe("INVALID_INTENT");
     expect(schemaError.message.length).toBeGreaterThan(0);
+  });
+
+  it("passes holdemDlc, earlyWin60 and wildRounds through SET_ROOM_CONFIG", async () => {
+    const server = createDeckoServer({ port: 0, botDelayMs: 10 });
+    cleanups.push(() => server.close());
+    const { port } = await server.start();
+    const host = await connectClient(`ws://127.0.0.1:${port}/?playerId=config-host`);
+
+    host.send({ type: "JOIN_ROOM", roomId: "config-room", displayName: "Config Host" });
+    expectType(await host.next(), "WELCOME");
+    expectType(await host.next(), "GAME_VIEW");
+
+    host.send({
+      type: "SET_ROOM_CONFIG",
+      holdemDlc: true,
+      earlyWin60: true,
+      wildRounds: true,
+    });
+    const allEnabled = await host.waitFor("GAME_VIEW");
+    expect(allEnabled.view.config).toEqual({
+      holdemDlc: true,
+      earlyWin60: true,
+      wildRounds: true,
+    });
+
+    host.send({ type: "SET_ROOM_CONFIG", earlyWin60: false });
+    const partial = await host.waitFor("GAME_VIEW");
+    expect(partial.view.config).toEqual({
+      holdemDlc: true,
+      earlyWin60: false,
+      wildRounds: true,
+    });
+  });
+
+  it("destroys a GAME_OVER room after the last human disconnects", async () => {
+    const server = createDeckoServer({ port: 0, botDelayMs: 60_000 });
+    cleanups.push(() => server.close());
+    const { port } = await server.start();
+    const baseUrl = `ws://127.0.0.1:${port}`;
+    const host = await connectClient(`${baseUrl}/?playerId=finish-host`);
+    const guest = await connectClient(`${baseUrl}/?playerId=finish-guest`);
+    const roomId = "finish-room";
+
+    host.send({ type: "JOIN_ROOM", roomId, displayName: "Finish Host" });
+    expectType(await host.next(), "WELCOME");
+    expectType(await host.next(), "GAME_VIEW");
+    guest.send({ type: "JOIN_ROOM", roomId, displayName: "Finish Guest" });
+    expectType(await guest.next(), "WELCOME");
+    expectType(await guest.next(), "GAME_VIEW");
+    expectType(await host.waitFor("GAME_VIEW"), "GAME_VIEW");
+
+    host.send({ type: "START_GAME" });
+    const [hostStarted, guestStarted] = await Promise.all([
+      host.waitFor("GAME_VIEW"),
+      guest.waitFor("GAME_VIEW"),
+    ]);
+    expectType(hostStarted, "GAME_VIEW");
+    expectType(guestStarted, "GAME_VIEW");
+    let view = hostStarted.view;
+
+    let steps = 0;
+    while (view.phase !== "GAME_OVER") {
+      steps += 1;
+      if (steps > 5_000) throw new Error("Timed out driving the room to GAME_OVER.");
+      const actorId = view.activePlayerId;
+      if (actorId === null) throw new Error(`No active player during ${view.phase}.`);
+      const actorClient =
+        actorId === "finish-host" ? host : actorId === "finish-guest" ? guest : undefined;
+      if (actorClient === undefined) throw new Error(`Unexpected actor ${actorId}.`);
+      switch (view.phase) {
+        case "BURN":
+          actorClient.send({ type: "SKIP_BURN" });
+          break;
+        case "BETTING":
+          actorClient.send({ type: "CALL" });
+          break;
+        case "SHOWDOWN":
+          actorClient.send({ type: "CONTINUE_SHOWDOWN" });
+          break;
+        case "MARKET":
+          actorClient.send({ type: "SKIP_BUY" });
+          break;
+        default:
+          throw new Error(`Unexpected phase ${view.phase} while driving the room.`);
+      }
+      const [nextHost, nextGuest] = await Promise.all([
+        host.waitFor("GAME_VIEW"),
+        guest.waitFor("GAME_VIEW"),
+      ]);
+      expectType(nextHost, "GAME_VIEW");
+      expectType(nextGuest, "GAME_VIEW");
+      expect(nextGuest.view.phase).toBe(nextHost.view.phase);
+      view = nextHost.view;
+    }
+
+    expect(view.phase).toBe("GAME_OVER");
+    expect(server.roomManager.getRoomCount()).toBe(1);
+
+    await host.close();
+    await waitForCondition(() => {
+      const guestView = server.roomManager.getPlayerView(roomId, "finish-guest");
+      return (
+        guestView.opponents.find((opponent) => opponent.playerId === "finish-host")?.connected ===
+        false
+      );
+    });
+    expect(server.roomManager.getRoomCount()).toBe(1);
+
+    await guest.close();
+    await waitForCondition(() => server.roomManager.getRoomCount() === 0);
+    expect(server.roomManager.getRoomCount()).toBe(0);
+  });
+});
+
+describe("RoomManager offline cleanup and reconnect", () => {
+  it("clears rooms and pending bot timers when a server closes before start", async () => {
+    const server = createDeckoServer({ port: 0, botDelayMs: 60_000 });
+    cleanups.push(() => server.close());
+    const roomId = "idle-close-room";
+    server.roomManager.joinOrCreateRoom({
+      roomId,
+      playerId: "idle-host",
+      displayName: "Idle Host",
+    });
+    server.roomManager.handleIntent(roomId, "idle-host", { type: "ADD_BOT" });
+    server.roomManager.handleIntent(roomId, "idle-host", { type: "START_GAME" });
+    expect(server.roomManager.getRoomCount()).toBe(1);
+    await server.close();
+    expect(server.roomManager.getRoomCount()).toBe(0);
+  });
+
+  it("destroys an empty lobby when its last human disconnects", () => {
+    const manager = new RoomManager({ botDelayMs: 60_000 });
+    cleanups.push(() => manager.close());
+    manager.joinOrCreateRoom({
+      roomId: "empty-lobby",
+      playerId: "lobby-host",
+      displayName: "Host",
+    });
+    expect(manager.getRoomCount()).toBe(1);
+    manager.markDisconnected("empty-lobby", "lobby-host");
+    expect(manager.getRoomCount()).toBe(0);
+  });
+
+  it("keeps a running room and restores the same player identity on reconnect", () => {
+    const manager = new RoomManager({ botDelayMs: 60_000 });
+    cleanups.push(() => manager.close());
+    const roomId = "reconnect-room";
+    manager.joinOrCreateRoom({ roomId, playerId: "reconnect-host", displayName: "Host" });
+    manager.joinOrCreateRoom({ roomId, playerId: "reconnect-guest", displayName: "Guest" });
+    manager.handleIntent(roomId, "reconnect-host", { type: "START_GAME" });
+    const before = manager.getPlayerView(roomId, "reconnect-guest");
+    manager.markDisconnected(roomId, "reconnect-guest");
+    expect(manager.getRoomCount()).toBe(1);
+
+    const after = manager.joinOrCreateRoom({
+      roomId,
+      playerId: "reconnect-guest",
+      displayName: "Renamed Guest",
+    });
+    expect(after.self.playerId).toBe("reconnect-guest");
+    expect(after.self.displayName).toBe("Guest");
+    expect(after.self.connected).toBe(true);
+    expect(after.self.chips).toBe(before.self.chips);
+    expect(after.self.hand.map((card) => card.instanceId)).toEqual(
+      before.self.hand.map((card) => card.instanceId),
+    );
+    manager.close();
+    expect(manager.getRoomCount()).toBe(0);
   });
 });

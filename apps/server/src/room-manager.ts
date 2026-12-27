@@ -99,7 +99,7 @@ export class RoomManager {
     let existingRoom = this.rooms.get(input.roomId);
     if (
       existingRoom !== undefined &&
-      existingRoom.state.phase === "GAME_OVER" &&
+      (existingRoom.state.phase === "GAME_OVER" || existingRoom.state.phase === "LOBBY") &&
       !this.hasConnectedHuman(existingRoom.state)
     ) {
       this.destroyRoom(input.roomId);
@@ -219,6 +219,7 @@ export class RoomManager {
     for (const room of this.rooms.values()) {
       this.clearBotTimer(room);
     }
+    this.rooms.clear();
   }
 
   private addBot(room: RoomRecord, actorId: string, requestedName: string | undefined): void {

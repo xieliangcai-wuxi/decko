@@ -42,15 +42,22 @@ export function PlayingCard({
   const suitColor = suit === "wild" ? "text-[#a68227]" : red ? "text-[#c83e37]" : "text-[#1a1d22]";
   const isMarket = kind === "market";
   const isCompact = size === "sm";
+  const isDenseMarketText = isMarket && !isCompact && (effectText?.length ?? 0) > 44;
+  const tooltip = faceDown
+    ? undefined
+    : title && effectText
+      ? `${title}：${effectText}`
+      : (title ?? effectText);
 
   return (
     <button
       type="button"
+      tabIndex={onClick ? 0 : -1}
       onClick={onClick}
       aria-label={faceDown ? "暗牌" : `${rankLabel}${suit}${title ? ` ${title}` : ""}`}
-      title={faceDown ? undefined : title && effectText ? `${title}：${effectText}` : effectText}
+      title={tooltip}
       className={[
-        "group relative text-left select-none perspective-1000 transition-transform duration-300 ease-out focus:outline-none",
+        "group relative text-left select-none perspective-1000 transition-transform duration-300 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e6c667] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b2e26]",
         SIZE_CLASSES[size],
         selected ? "-translate-y-4 z-20" : "hover:-translate-y-2.5",
         burning ? "animate-burn" : "",
@@ -126,12 +133,18 @@ export function PlayingCard({
                       <SuitIcon suit={suit} className={`w-3.5 h-3.5 ${suitColor}`} />
                     </div>
                     {title && (
-                      <div className="font-display font-bold text-[11.5px] text-[#1a1d22] leading-tight">
+                      <div className="w-full break-words font-display font-bold text-[11.5px] text-[#1a1d22] leading-tight">
                         {title}
                       </div>
                     )}
                     {effectText && (
-                      <p className="mt-1 text-[10px] leading-[1.32] text-[#433e35] break-words w-full">
+                      <p
+                        className={`mt-1 w-full break-words text-[#433e35] ${
+                          isDenseMarketText
+                            ? "text-[9px] leading-[1.24]"
+                            : "text-[10px] leading-[1.32]"
+                        }`}
+                      >
                         {effectText}
                       </p>
                     )}

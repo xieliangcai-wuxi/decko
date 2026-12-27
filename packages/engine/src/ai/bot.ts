@@ -23,11 +23,15 @@ function profileHand(hand: readonly CardInstance[]): HandProfile {
   if (cards.length > 7) {
     cards = cards.sort((left, right) => right.rank - left.rank).slice(0, 7);
   }
-  const evaluation = evaluateHand(cards);
-  return {
-    category: evaluation.category,
-    top: evaluation.tiebreakers[0] ?? 0,
-  };
+  try {
+    const evaluation = evaluateHand(cards);
+    return {
+      category: evaluation.category,
+      top: evaluation.tiebreakers[0] ?? 0,
+    };
+  } catch {
+    return { category: HandCategory.HIGH_CARD, top: 0 };
+  }
 }
 
 function isPlayable(category: HandCategory): boolean {
@@ -60,7 +64,20 @@ function hasJoker(player: ServerPlayerState, defId: string): boolean {
 }
 
 function effectivePrice(baseCost: number, discount: number): number {
-  return Math.max(0, Math.trunc(baseCost) - discount);
+  const normalizedBase = Number.isFinite(baseCost) ? Math.trunc(baseCost) : 0;
+  const normalizedDiscount = Number.isFinite(discount) ? Math.max(0, Math.trunc(discount)) : 0;
+  return Math.max(0, normalizedBase - normalizedDiscount);
+}
+
+function wildMarketDiscount(state: EngineState): number {
+  if (state.activeWildCard?.id === "red-free-market") return 3;
+  if (state.activeWildCard?.id === "blue-market-spree") return 5;
+  return 0;
+}
+
+function marketSubsidy(player: ServerPlayerState): number {
+  const raw = player.marketSubsidy ?? 0;
+  return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 }
 
 function chooseBurnIntent(player: ServerPlayerState): ClientIntent {
@@ -92,7 +109,7 @@ function chooseHoldemBurnIntent(state: EngineState, player: ServerPlayerState): 
     if (card === undefined) continue;
     const remaining = player.hand.filter((_, candidateIndex) => candidateIndex !== index);
     const score = evaluateScore([...remaining, ...communityCards]);
-    if (score > bestScore) {
+    if (bestCard === undefined || score > bestScore) {
       bestScore = score;
       bestCard = card;
     }
@@ -194,12 +211,14 @@ function chooseBettingIntent(
 }
 
 function chooseMarketIntent(state: EngineState, player: ServerPlayerState): ClientIntent {
-  const chips = Math.max(0, player.chips);
-  const budget = chips - MARKET_RESERVE;
-  if (budget <= 0) return { type: "SKIP_BUY" };
+  const chips = Number.isFinite(player.chips) ? Math.max(0, Math.trunc(player.chips)) : 0;
+  const budget = Math.max(0, chips - MARKET_RESERVE);
 
   const ownedJokerDefIds = new Set(player.jokers.map((joker) => joker.defId));
-  const discount = ownedJokerDefIds.has(AUCTIONEER_ID) ? AUCTIONEER_DISCOUNT : 0;
+  const discount =
+    (ownedJokerDefIds.has(AUCTIONEER_ID) ? AUCTIONEER_DISCOUNT : 0) +
+    wildMarketDiscount(state) +
+    marketSubsidy(player);
 
   let bestJoker: JokerInstance | undefined;
   let bestJokerValue = -1;

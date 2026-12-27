@@ -84,32 +84,67 @@ export function useDeckoSocket() {
   const [lastTriggeredJokerId, setLastTriggeredJokerId] = useState<string | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const jokerHighlightFrameRef = useRef<number | null>(null);
 
-  const disconnect = useCallback(() => {
-    if (socketRef.current) {
-      socketRef.current.close();
-      socketRef.current = null;
+  const cancelJokerHighlightFrame = useCallback(() => {
+    if (jokerHighlightFrameRef.current !== null) {
+      window.cancelAnimationFrame(jokerHighlightFrameRef.current);
+      jokerHighlightFrameRef.current = null;
     }
-    setStatus("disconnected");
+  }, []);
+
+  const detachSocket = useCallback((ws: WebSocket | null) => {
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      try {
+        ws.close();
+      } catch {
+        // The socket may already be closing; its handlers are detached either way.
+      }
+    }
+  }, []);
+
+  const resetConnectionState = useCallback(() => {
+    cancelJokerHighlightFrame();
     setView(null);
     setEventFeed([]);
+    setLastTriggeredJokerId(null);
     setLastError(null);
-  }, []);
+  }, [cancelJokerHighlightFrame]);
+
+  const disconnect = useCallback(() => {
+    const ws = socketRef.current;
+    socketRef.current = null;
+    detachSocket(ws);
+    resetConnectionState();
+    setStatus("disconnected");
+  }, [detachSocket, resetConnectionState]);
 
   const connectAndJoin = useCallback(
     (roomId: string, displayName: string) => {
-      if (socketRef.current) {
-        socketRef.current.close();
-        socketRef.current = null;
-      }
-      setLastError(null);
+      const previousSocket = socketRef.current;
+      socketRef.current = null;
+      detachSocket(previousSocket);
+      resetConnectionState();
       setStatus("connecting");
 
       const wsUrl = `${resolveWsBaseUrl()}/?playerId=${encodeURIComponent(playerId)}`;
-      const ws = new WebSocket(wsUrl);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setStatus("disconnected");
+        setLastError("无法连接到联机服务器（请确认服务端已运行在 8787 端口）");
+        return;
+      }
       socketRef.current = ws;
 
-      ws.addEventListener("open", () => {
+      ws.onopen = () => {
+        if (socketRef.current !== ws) return;
         setStatus("connected");
         const joinIntent: ClientIntent = {
           type: "JOIN_ROOM",
@@ -117,9 +152,10 @@ export function useDeckoSocket() {
           displayName: displayName.trim(),
         };
         ws.send(JSON.stringify(joinIntent));
-      });
+      };
 
-      ws.addEventListener("message", (event) => {
+      ws.onmessage = (event) => {
+        if (socketRef.current !== ws) return;
         try {
           const parsed = JSON.parse(String(event.data)) as ServerMessage;
           if (parsed.type === "ERROR") {
@@ -145,27 +181,47 @@ export function useDeckoSocket() {
               });
               setEventFeed((prev) => [...prev, ...newItems].slice(-40));
 
-              const jokerEv = parsed.events.find((e) => e.type === "JOKER_TRIGGERED");
-              if (jokerEv && jokerEv.type === "JOKER_TRIGGERED") {
+              let latestJokerId: string | null = null;
+              for (const ev of parsed.events) {
+                if (ev.type === "JOKER_TRIGGERED") {
+                  latestJokerId = ev.jokerId;
+                }
+              }
+              if (latestJokerId !== null) {
+                cancelJokerHighlightFrame();
                 setLastTriggeredJokerId(null);
-                requestAnimationFrame(() => setLastTriggeredJokerId(jokerEv.jokerId));
+                jokerHighlightFrameRef.current = window.requestAnimationFrame(() => {
+                  jokerHighlightFrameRef.current = null;
+                  if (socketRef.current === ws) {
+                    setLastTriggeredJokerId(latestJokerId);
+                  }
+                });
               }
             }
           }
         } catch {
           setLastError("收到无法解析的服务端消息");
         }
-      });
+      };
 
-      ws.addEventListener("close", () => {
+      ws.onclose = () => {
+        if (socketRef.current !== ws) return;
+        socketRef.current = null;
+        detachSocket(ws);
+        cancelJokerHighlightFrame();
         setStatus("disconnected");
-      });
+        setView(null);
+        setEventFeed([]);
+        setLastTriggeredJokerId(null);
+        setLastError((prev) => prev ?? "与牌桌服务器的连接已断开，请重新加入房间");
+      };
 
-      ws.addEventListener("error", () => {
+      ws.onerror = () => {
+        if (socketRef.current !== ws) return;
         setLastError("无法连接到联机服务器（请确认服务端已运行在 8787 端口）");
-      });
+      };
     },
-    [playerId],
+    [playerId, cancelJokerHighlightFrame, detachSocket, resetConnectionState],
   );
 
   const sendIntent = useCallback((intent: ClientIntent) => {
@@ -180,9 +236,12 @@ export function useDeckoSocket() {
 
   useEffect(() => {
     return () => {
-      socketRef.current?.close();
+      const ws = socketRef.current;
+      socketRef.current = null;
+      detachSocket(ws);
+      cancelJokerHighlightFrame();
     };
-  }, []);
+  }, [detachSocket, cancelJokerHighlightFrame]);
 
   return {
     playerId,

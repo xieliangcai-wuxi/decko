@@ -566,4 +566,60 @@ describe("projectPlayerView", () => {
     expect(view.self.hand).toEqual([]);
     expect(view.self.currentHandCategoryName).toBe("One Pair");
   });
+
+  it("clones private pile cards and safely projects hands with more than seven cards", () => {
+    const base = makeState();
+    const ranks = [14, 13, 12, 11, 10, 9, 8, 7] as const;
+    const suits = [
+      "spades",
+      "hearts",
+      "diamonds",
+      "clubs",
+      "spades",
+      "hearts",
+      "diamonds",
+      "clubs",
+    ] as const;
+    const overflowHand: CardInstance[] = ranks.map((rank, index) =>
+      makeCard(`overflow-${rank}`, rank, suits[index] ?? "spades"),
+    );
+    const privateDiscard = makeCard("private-discard", 3, "clubs");
+    const privateBurn = makeCard("private-burn", 4, "diamonds");
+    const privateReward = makeCard("private-reward", 5, "hearts");
+    const state = makeState({
+      players: base.players.map((player) =>
+        player.playerId === "viewer"
+          ? {
+              ...player,
+              hand: overflowHand,
+              discard: [privateDiscard],
+              burnedCards: [privateBurn],
+              lastFoldRewards: [privateReward],
+            }
+          : player,
+      ),
+    });
+
+    const view = projectPlayerView(state, "viewer");
+    expect(view.self.currentHandCategoryName).toBe("Straight");
+    expect(view.self.discardPile[0]).not.toBe(privateDiscard);
+    expect(view.self.burnedCards[0]).not.toBe(privateBurn);
+    expect(view.self.lastFoldRewards[0]).not.toBe(privateReward);
+    const projectedDiscard = view.self.discardPile[0];
+    const projectedBurn = view.self.burnedCards[0];
+    const projectedReward = view.self.lastFoldRewards[0];
+    if (
+      projectedDiscard === undefined ||
+      projectedBurn === undefined ||
+      projectedReward === undefined
+    ) {
+      throw new Error("Expected projected private cards.");
+    }
+    projectedDiscard.rank = 2;
+    projectedBurn.rank = 2;
+    projectedReward.rank = 2;
+    expect(privateDiscard.rank).toBe(3);
+    expect(privateBurn.rank).toBe(4);
+    expect(privateReward.rank).toBe(5);
+  });
 });

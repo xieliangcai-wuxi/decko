@@ -69,6 +69,19 @@ function cloneShowdown(showdown: ShowdownSummary): ShowdownSummary {
   };
 }
 
+function evaluateHandCategoryName(cards: readonly CardInstance[]): string {
+  if (cards.length === 0) return "";
+  const evaluable =
+    cards.length <= 7
+      ? [...cards]
+      : [...cards].sort((left, right) => right.rank - left.rank).slice(0, 7);
+  try {
+    return evaluateHand(evaluable).categoryName;
+  } catch {
+    return "";
+  }
+}
+
 function toPublicPlayerView(player: ServerPlayerState, revealHand: boolean): PlayerPublicView {
   const visibleHand: Array<CardInstance | HiddenCard> = revealHand
     ? player.hand.map(cloneCard)
@@ -107,11 +120,10 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
     ...selfPublicView,
     hand: selfPlayer.hand.map(cloneCard),
     drawPileSorted: selfPlayer.deck.map(cloneCard).sort(compareDrawPileCards),
-    discardPile: [...selfPlayer.discard],
-    burnedCards: [...(selfPlayer.burnedCards ?? [])],
-    currentHandCategoryName:
-      handWithCommunity.length > 0 ? evaluateHand(handWithCommunity).categoryName : "",
-    lastFoldRewards: [...(selfPlayer.lastFoldRewards ?? [])],
+    discardPile: selfPlayer.discard.map(cloneCard),
+    burnedCards: (selfPlayer.burnedCards ?? []).map(cloneCard),
+    currentHandCategoryName: evaluateHandCategoryName(handWithCommunity),
+    lastFoldRewards: (selfPlayer.lastFoldRewards ?? []).map(cloneCard),
     marketSubsidy: Math.max(0, Math.trunc(selfPlayer.marketSubsidy ?? 0)),
   };
   const opponents = state.players
