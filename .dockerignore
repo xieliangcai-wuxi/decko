@@ -1,0 +1,16 @@
+# Dependencies and VCS metadata
+node_modules
+**/node_modules
+.git
+.github
+
+# Build artifacts, tests and logs
+apps/web/dist
+**/dist
+coverage
+**/coverage
+*.log
+**/*.log
+
+# Documentation is not needed at runtime
+docs

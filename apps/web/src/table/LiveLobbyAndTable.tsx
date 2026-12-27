@@ -845,6 +845,20 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               <BookOpen className="w-3.5 h-3.5" />
               规则说明
             </button>
+            {isHost && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm("确定要立即解散并销毁当前房间吗？")) {
+                    sendIntent({ type: "DESTROY_ROOM" });
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e67373]/45 bg-[#b83b3b]/20 text-xs text-[#ffd2d2] hover:bg-[#b83b3b]/35 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                销毁房间
+              </button>
+            )}
             <button
               type="button"
               onClick={disconnect}
@@ -1237,6 +1251,20 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             <BookOpen className="w-3.5 h-3.5" />
             规则说明
           </button>
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm("确定要立即解散并销毁当前房间吗？所有玩家将被移出。")) {
+                  sendIntent({ type: "DESTROY_ROOM" });
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e67373]/45 bg-[#b83b3b]/20 text-xs text-[#ffd2d2] hover:bg-[#b83b3b]/35 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              销毁房间
+            </button>
+          )}
           <button
             type="button"
             onClick={disconnect}

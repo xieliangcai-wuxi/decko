@@ -14,7 +14,10 @@ import {
 import type { ClientIntent, DomainEvent, PlayerView } from "@decko/shared";
 
 const DEFAULT_BOT_DELAY_MS = 450;
+const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const BOT_DISPLAY_NAMES = ["阿杰 · AI", "苏晚 · AI", "陆沉 · AI", "林溪 · AI"] as const;
+
+export type RoomCloseReason = "HOST_DESTROYED" | "IDLE_TIMEOUT";
 
 export interface RoomUpdate {
   roomId: string;
@@ -25,10 +28,14 @@ export type RoomUpdateListener = (update: RoomUpdate) => void;
 
 export type RoomErrorListener = (roomId: string, error: unknown) => void;
 
+export type RoomClosedListener = (roomId: string, reason: RoomCloseReason, message: string) => void;
+
 export interface RoomManagerOptions {
   botDelayMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
   onRoomUpdate?: RoomUpdateListener | undefined;
   onRoomError?: RoomErrorListener | undefined;
+  onRoomClosed?: RoomClosedListener | undefined;
 }
 
 interface JoinRoomInput {
@@ -42,6 +49,7 @@ interface RoomRecord {
   rng: SeededRng;
   botTimer: ReturnType<typeof setTimeout> | null;
   botTimerPlayerId: string | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
   nextBotSequence: number;
 }
 
@@ -76,19 +84,25 @@ function findPlayer(state: EngineState, playerId: string) {
 export class RoomManager {
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly botDelayMs: number;
+  private readonly idleTimeoutMs: number;
   private readonly onRoomError: RoomErrorListener | null;
+  private readonly onRoomClosed: RoomClosedListener | null;
   private onRoomUpdate: RoomUpdateListener | null;
 
   constructor(options: RoomManagerOptions | number = {}) {
     if (typeof options === "number") {
       this.botDelayMs = validateBotDelay(options);
+      this.idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
       this.onRoomUpdate = null;
       this.onRoomError = null;
+      this.onRoomClosed = null;
       return;
     }
     this.botDelayMs = validateBotDelay(options.botDelayMs ?? DEFAULT_BOT_DELAY_MS);
+    this.idleTimeoutMs = validateBotDelay(options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
     this.onRoomUpdate = options.onRoomUpdate ?? null;
     this.onRoomError = options.onRoomError ?? null;
+    this.onRoomClosed = options.onRoomClosed ?? null;
   }
 
   setRoomUpdateListener(listener: RoomUpdateListener | null): void {
@@ -117,9 +131,11 @@ export class RoomManager {
         rng: createSeededRng(state.seed),
         botTimer: null,
         botTimerPlayerId: null,
+        idleTimer: null,
         nextBotSequence: 0,
       };
       this.rooms.set(input.roomId, room);
+      this.resetIdleTimer(input.roomId, room);
       return this.getPlayerView(input.roomId, input.playerId);
     }
 
@@ -128,6 +144,7 @@ export class RoomManager {
         setPlayerConnected(existingRoom.state, input.playerId, true),
         existingRoom.state,
       );
+      this.resetIdleTimer(input.roomId, existingRoom);
       this.scheduleBotTurn(input.roomId, existingRoom);
       return this.getPlayerView(input.roomId, input.playerId);
     }
@@ -146,6 +163,7 @@ export class RoomManager {
       }),
       existingRoom.state,
     );
+    this.resetIdleTimer(input.roomId, existingRoom);
     this.scheduleBotTurn(input.roomId, existingRoom);
     return this.getPlayerView(input.roomId, input.playerId);
   }
@@ -159,20 +177,32 @@ export class RoomManager {
       );
     }
 
+    if (intent.type === "DESTROY_ROOM") {
+      if (room.state.hostPlayerId !== playerId) {
+        throw new RoomRuleError("NOT_HOST", "只有房主可以销毁当前房间。");
+      }
+      this.destroyRoom(roomId);
+      this.onRoomClosed?.(roomId, "HOST_DESTROYED", "房主已解散并销毁该房间。");
+      return;
+    }
+
     if (intent.type === "ADD_BOT") {
       this.addBot(room, playerId, intent.displayName);
+      this.resetIdleTimer(roomId, room);
       this.afterStateChange(roomId, room, []);
       return;
     }
 
     if (intent.type === "REMOVE_BOT") {
       this.removeBot(room, playerId, intent.botPlayerId);
+      this.resetIdleTimer(roomId, room);
       this.afterStateChange(roomId, room, []);
       return;
     }
 
     const result = reduceEngineAction(room.state, playerId, intent, room.rng);
     room.state = result.nextState;
+    this.resetIdleTimer(roomId, room);
     this.afterStateChange(roomId, room, result.events);
   }
 
@@ -200,7 +230,28 @@ export class RoomManager {
     const room = this.rooms.get(roomId);
     if (room === undefined) return;
     this.clearBotTimer(room);
+    this.clearIdleTimer(room);
     this.rooms.delete(roomId);
+  }
+
+  private clearIdleTimer(room: RoomRecord): void {
+    if (room.idleTimer !== null) {
+      clearTimeout(room.idleTimer);
+      room.idleTimer = null;
+    }
+  }
+
+  private resetIdleTimer(roomId: string, room: RoomRecord): void {
+    this.clearIdleTimer(room);
+    if (this.idleTimeoutMs <= 0) return;
+    room.idleTimer = setTimeout(() => {
+      if (this.rooms.get(roomId) !== room) return;
+      this.destroyRoom(roomId);
+      this.onRoomClosed?.(roomId, "IDLE_TIMEOUT", "房间超过 10 分钟无动作，已自动销毁。");
+    }, this.idleTimeoutMs);
+    if (typeof room.idleTimer.unref === "function") {
+      room.idleTimer.unref();
+    }
   }
 
   getPlayerView(roomId: string, playerId: string): PlayerView {
@@ -218,6 +269,7 @@ export class RoomManager {
   close(): void {
     for (const room of this.rooms.values()) {
       this.clearBotTimer(room);
+      this.clearIdleTimer(room);
     }
     this.rooms.clear();
   }

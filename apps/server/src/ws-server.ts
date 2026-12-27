@@ -11,16 +11,18 @@ import {
   type PlayerView,
 } from "@decko/shared";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
-import { RoomManager } from "./room-manager.js";
+import { type RoomCloseReason, RoomManager } from "./room-manager.js";
 
 type ServerMessage =
   | { type: "WELCOME"; playerId: string; roomId: string }
   | { type: "GAME_VIEW"; view: PlayerView; events: DomainEvent[] }
+  | { type: "ROOM_CLOSED"; reason: RoomCloseReason; message: string }
   | { type: "ERROR"; code: string; message: string };
 
 export interface DeckoServerOptions {
   port?: number | undefined;
   botDelayMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
 }
 
 export interface DeckoServer {
@@ -65,11 +67,27 @@ export function createDeckoServer(options: DeckoServerOptions = {}): DeckoServer
 
   const roomManager = new RoomManager({
     botDelayMs: options.botDelayMs,
+    idleTimeoutMs: options.idleTimeoutMs,
     onRoomUpdate: (update) => {
       broadcastRoomViews(update.roomId, update.events);
     },
     onRoomError: (roomId, error) => {
       broadcastRoomError(roomId, error);
+    },
+    onRoomClosed: (roomId, reason, message) => {
+      const clients = roomClients.get(roomId);
+      if (clients === undefined) return;
+      roomClients.delete(roomId);
+      for (const socket of clients.values()) {
+        const ctx = socketContexts.get(socket);
+        if (ctx !== undefined) {
+          ctx.roomId = null;
+        }
+        sendSocketMessage(socket, { type: "ROOM_CLOSED", reason, message });
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.close(1000, reason);
+        }
+      }
     },
   });
 

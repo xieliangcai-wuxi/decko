@@ -6,6 +6,7 @@ export type ConnectionStatus = "disconnected" | "connecting" | "connected";
 type ServerMessage =
   | { type: "WELCOME"; playerId: string; roomId: string }
   | { type: "GAME_VIEW"; view: PlayerView; events: DomainEvent[] }
+  | { type: "ROOM_CLOSED"; reason: string; message: string }
   | { type: "ERROR"; code: string; message: string };
 
 export interface EventFeedItem {
@@ -161,6 +162,13 @@ export function useDeckoSocket() {
         if (socketRef.current !== ws) return;
         try {
           const parsed = JSON.parse(String(event.data)) as ServerMessage;
+          if (parsed.type === "ROOM_CLOSED") {
+            setView(null);
+            setEventFeed([]);
+            setLastError(parsed.message);
+            setStatus("disconnected");
+            return;
+          }
           if (parsed.type === "ERROR") {
             setLastError(parsed.message);
             return;

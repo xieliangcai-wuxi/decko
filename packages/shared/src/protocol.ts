@@ -44,6 +44,7 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("SKIP_BUY") }),
   z.object({ type: z.literal("TAKE_LOAN") }),
   z.object({ type: z.literal("CONTINUE_SHOWDOWN") }),
+  z.object({ type: z.literal("DESTROY_ROOM") }),
 ]);
 
 export type ClientIntent = z.infer<typeof ClientIntentSchema>;

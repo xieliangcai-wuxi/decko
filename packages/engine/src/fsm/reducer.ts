@@ -1335,6 +1335,7 @@ export function reduceEngineAction(
     case "JOIN_ROOM":
     case "ADD_BOT":
     case "REMOVE_BOT":
+    case "DESTROY_ROOM":
       throw new EngineError(
         "INVALID_INTENT",
         `Intent "${intent.type}" is handled by the room layer, not the engine reducer.`,
