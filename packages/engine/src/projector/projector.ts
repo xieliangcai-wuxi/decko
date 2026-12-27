@@ -100,6 +100,8 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
   }
 
   const isShowdownPhase = state.phase === "SHOWDOWN" || state.phase === "GAME_OVER";
+  const communityCards = state.communityCards ?? [];
+  const handWithCommunity = [...selfPlayer.hand, ...communityCards];
   const selfPublicView = toPublicPlayerView(selfPlayer, true);
   const self: PlayerSelfView = {
     ...selfPublicView,
@@ -108,7 +110,7 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
     discardPile: [...selfPlayer.discard],
     burnedCards: [...(selfPlayer.burnedCards ?? [])],
     currentHandCategoryName:
-      selfPlayer.hand.length > 0 ? evaluateHand(selfPlayer.hand).categoryName : "",
+      handWithCommunity.length > 0 ? evaluateHand(handWithCommunity).categoryName : "",
     lastFoldRewards: [...(selfPlayer.lastFoldRewards ?? [])],
   };
   const opponents = state.players
@@ -118,14 +120,17 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
   return {
     roomId: state.roomId,
     hostPlayerId: state.hostPlayerId,
+    config: state.config ? { ...state.config } : { holdemDlc: false },
     round: state.round,
     maxRounds: state.maxRounds,
     phase: state.phase,
+    bettingStreet: state.bettingStreet ?? "SINGLE",
     pot: state.pot,
     currentBlind: state.currentBlind,
     highestBet: state.highestBet,
     activePlayerId: state.activePlayerId,
     dealerSeatIndex: state.dealerSeatIndex,
+    communityCards: (state.communityCards ?? []).map((card) => ({ ...card })),
     self,
     opponents,
     marketCards: state.marketRow.map(cloneCard),

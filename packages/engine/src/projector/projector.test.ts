@@ -450,4 +450,120 @@ describe("projectPlayerView", () => {
     expect(view.self.currentHandCategoryName).toBe("");
     expect(view.showdown).toBeNull();
   });
+
+  it("defaults room config, betting street, and community cards when absent", () => {
+    const view = projectPlayerView(makeState(), "viewer");
+
+    expect(view.config).toEqual({ holdemDlc: false });
+    expect(view.bettingStreet).toBe("SINGLE");
+    expect(view.communityCards).toEqual([]);
+    expect(view.self.currentHandCategoryName).toBe("High Card");
+    expect(view).not.toHaveProperty("communityDeck");
+    expect(JSON.stringify(view)).not.toContain("communityDeck");
+  });
+
+  it("maps Holdem config, street, and cloned community cards without communityDeck", () => {
+    const state = makeState({
+      config: { holdemDlc: true },
+      bettingStreet: "FLOP",
+      communityCards: [
+        makeCard("community:r3:hearts:2", 2, "hearts"),
+        makeCard("community:r3:clubs:9", 9, "clubs"),
+        makeCard("community:r3:spades:10", 10, "spades"),
+      ],
+      communityDeck: [
+        makeCard("community-deck-secret-river-1", 10, "diamonds"),
+        makeCard("community-deck-secret-river-2", 4, "clubs"),
+      ],
+    });
+    const view = projectPlayerView(state, "viewer");
+
+    expect(view.config).toEqual({ holdemDlc: true });
+    expect(view.config).not.toBe(state.config);
+    expect(view.bettingStreet).toBe("FLOP");
+    expect(view.communityCards.map((card) => card.instanceId)).toEqual([
+      "community:r3:hearts:2",
+      "community:r3:clubs:9",
+      "community:r3:spades:10",
+    ]);
+    expect(view.communityCards).not.toBe(state.communityCards);
+    expect(view.communityCards[0]).not.toBe(state.communityCards?.[0]);
+
+    const serialized = JSON.stringify(view);
+    expect(serialized).not.toContain("communityDeck");
+    expect(serialized).not.toContain("community-deck-secret-river-1");
+    expect(serialized).not.toContain("community-deck-secret-river-2");
+
+    const projectedCommunityCard = view.communityCards[0];
+    if (projectedCommunityCard === undefined) {
+      throw new Error("Expected a projected community card");
+    }
+    projectedCommunityCard.rank = 14;
+    expect(state.communityCards?.[0]?.rank).toBe(2);
+
+    view.config.holdemDlc = false;
+    expect(state.config).toEqual({ holdemDlc: true });
+  });
+
+  it("evaluates the self hand together with community cards in real time", () => {
+    const holeCards = [
+      makeCard("viewer-holdem-2-hearts", 2, "hearts"),
+      makeCard("viewer-holdem-2-diamonds", 2, "diamonds"),
+    ];
+    const flop = [
+      makeCard("community:r3:hearts:9", 9, "hearts"),
+      makeCard("community:r3:clubs:9", 9, "clubs"),
+      makeCard("community:r3:spades:10", 10, "spades"),
+    ];
+    const river = [
+      ...flop,
+      makeCard("community:r3:clubs:2", 2, "clubs"),
+      makeCard("community:r3:diamonds:10", 10, "diamonds"),
+    ];
+    const base = makeState();
+    const players = base.players.map((player) =>
+      player.playerId === "viewer" ? { ...player, hand: holeCards } : player,
+    );
+
+    const withoutCommunity = projectPlayerView(makeState({ players }), "viewer");
+    expect(withoutCommunity.self.currentHandCategoryName).toBe("One Pair");
+
+    const onFlop = projectPlayerView(makeState({ players, communityCards: flop }), "viewer");
+    expect(onFlop.self.currentHandCategoryName).toBe("Two Pair");
+
+    const onRiver = projectPlayerView(makeState({ players, communityCards: river }), "viewer");
+    expect(onRiver.self.currentHandCategoryName).toBe("Full House");
+    expect(onRiver.self.hand.map((card) => card.instanceId)).toEqual([
+      "viewer-holdem-2-hearts",
+      "viewer-holdem-2-diamonds",
+    ]);
+    expect(onRiver.communityCards.map((card) => card.instanceId)).toEqual([
+      "community:r3:hearts:9",
+      "community:r3:clubs:9",
+      "community:r3:spades:10",
+      "community:r3:clubs:2",
+      "community:r3:diamonds:10",
+    ]);
+  });
+
+  it("uses community cards for the category even when the self hand is empty", () => {
+    const base = makeState();
+    const players = base.players.map((player) =>
+      player.playerId === "viewer" ? { ...player, hand: [] } : player,
+    );
+    const view = projectPlayerView(
+      makeState({
+        players,
+        communityCards: [
+          makeCard("community:r3:hearts:9", 9, "hearts"),
+          makeCard("community:r3:clubs:9", 9, "clubs"),
+          makeCard("community:r3:spades:10", 10, "spades"),
+        ],
+      }),
+      "viewer",
+    );
+
+    expect(view.self.hand).toEqual([]);
+    expect(view.self.currentHandCategoryName).toBe("One Pair");
+  });
 });

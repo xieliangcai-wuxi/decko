@@ -1,10 +1,12 @@
 import type {
+  BettingStreet,
   CardInstance,
   ClientIntent,
   DomainEvent,
   JokerInstance,
   JokerTrigger,
   PlayerView,
+  RoomConfig,
   RoundPhase,
   ShowdownSummary,
 } from "@decko/shared";
@@ -36,16 +38,20 @@ export interface ServerPlayerState {
 export interface EngineState {
   roomId: string;
   hostPlayerId: string;
+  config?: RoomConfig;
   seed: number;
   round: number;
   maxRounds: number;
   phase: RoundPhase;
+  bettingStreet?: BettingStreet;
   pot: number;
   currentBlind: number;
   highestBet: number;
   activePlayerId: string | null;
   dealerSeatIndex: number;
   players: ServerPlayerState[];
+  communityDeck?: CardInstance[];
+  communityCards?: CardInstance[];
   marketDeck: CardInstance[];
   marketRow: CardInstance[];
   jokerRow: JokerInstance[];

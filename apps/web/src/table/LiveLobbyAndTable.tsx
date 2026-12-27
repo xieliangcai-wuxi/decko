@@ -59,8 +59,12 @@ function eventIcon(ev: DomainEvent): string {
       return "🃏";
     case "CARD_DEALT":
       return "🎴";
+    case "COMMUNITY_DEALT":
+      return "🌟";
     case "CARD_BURNED":
       return "🔥";
+    case "CARD_DISCARDED":
+      return "📥";
     case "BET_PLACED":
       return ev.isRaise ? "📈" : "🪙";
     case "PLAYER_FOLDED":
@@ -241,10 +245,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
       switch (latest.event.type) {
         case "ROUND_STARTED":
         case "CARD_DEALT":
+        case "COMMUNITY_DEALT":
           soundEngine.play("deal");
           break;
         case "CARD_BURNED":
           soundEngine.play("burn");
+          break;
+        case "CARD_DISCARDED":
+          soundEngine.play("fold");
           break;
         case "BET_PLACED":
           soundEngine.play(latest.event.isRaise ? "raise" : "chip");
@@ -593,6 +601,51 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               )}
             </div>
 
+            {/* Hold'em DLC Toggle Card */}
+            <div className="mt-4 rounded-2xl bg-black/30 border border-[#d4af37]/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-sm font-bold text-[#f7f3e9]">
+                  <Sparkles className="w-4 h-4 text-[#e6c667] shrink-0" />
+                  DLC：德州公共牌模式（方案 C）
+                  <span
+                    className={[
+                      "text-[10px] px-2 py-0.5 rounded-full border font-semibold",
+                      view.config.holdemDlc
+                        ? "bg-[#d4af37]/25 border-[#ffe27a] text-[#ffefb8]"
+                        : "bg-white/5 border-white/15 text-[#9eb0a8]",
+                    ].join(" ")}
+                  >
+                    {view.config.holdemDlc ? "已开启" : "标准原版"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#9eb0a8] mt-1 leading-relaxed">
+                  开启后：初始 10 张牌库 · 每轮抽 3 留 2 底牌 · 桌面 2–10 公共牌（Flop 3 张 → River
+                  5 张两街下注）· 7 选 5 摊牌
+                </p>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendIntent({
+                      type: "SET_ROOM_CONFIG",
+                      holdemDlc: !view.config.holdemDlc,
+                    })
+                  }
+                  className={[
+                    "px-4 py-2 rounded-full text-xs font-bold border transition-all cursor-pointer shrink-0",
+                    view.config.holdemDlc
+                      ? "bg-[#d4af37] border-[#ffe27a] text-[#14171a] shadow-[0_0_16px_rgba(212,175,55,0.35)]"
+                      : "bg-white/8 border-white/20 text-[#e4ece8] hover:bg-white/15",
+                  ].join(" ")}
+                >
+                  {view.config.holdemDlc ? "切换回标准原版" : "开启德州 DLC"}
+                </button>
+              ) : (
+                <span className="text-[11px] text-[#9eb0a8] shrink-0">由房主切换模式</span>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-6">
               {allPlayers.map((p) => (
                 <div
@@ -680,7 +733,17 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             </span>
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#d4af37]/15 border border-[#d4af37]/40 text-[#f5df9c]">
               {PHASE_LABELS[view.phase]}
+              {view.config.holdemDlc && view.phase === "BETTING"
+                ? view.bettingStreet === "FLOP"
+                  ? " · 翻牌圈"
+                  : " · 河牌圈"
+                : ""}
             </span>
+            {view.config.holdemDlc && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#2e7d6b]/30 border border-[#57c7aa]/50 text-[#aef5e2] font-semibold">
+                德州 DLC
+              </span>
+            )}
           </div>
         </div>
 
@@ -957,15 +1020,51 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   ? "🏆 摊牌亮底时间！查看各方手牌与牌型结果后，点击下方「继续下一阶段」推进"
                   : isMyTurn
                     ? view.phase === "BURN"
-                      ? "👉 轮到你【烧牌】：点击下方 1 张弱牌再点「烧毁选中牌」永久删除并补抽 1 张，或直接点「跳过烧牌」"
+                      ? view.config.holdemDlc
+                        ? "👉 德州 3 抽留 2：结合桌面 3 张公共牌，选中 1 张底牌点「永久烧毁」或「普通弃置进弃牌堆」，保留 2 张决胜底牌"
+                        : "👉 轮到你【烧牌】：点击下方 1 张弱牌再点「烧毁选中牌」永久删除并补抽 1 张，或直接点「跳过烧牌」"
                       : view.phase === "BETTING"
-                        ? `👉 轮到你【下注】：当前最高注 ${view.highestBet}₵，可选择「跟注」「加注」或「弃牌（免费盲抽 1 张市场牌进弃牌堆）」`
+                        ? `👉 轮到你【${view.config.holdemDlc ? (view.bettingStreet === "FLOP" ? "翻牌圈下注" : "河牌圈下注") : "下注"}】：当前最高注 ${view.highestBet}₵，可选择「跟注」「加注」或「弃牌（免费盲抽 1 张市场牌）」`
                         : view.phase === "MARKET"
                           ? "👉 轮到你【逛地下牌市】：在弹窗中挑 1 张超自然市场牌或小丑牌强化牌库"
                           : "👉 请完成当前操作"
                     : `⏳ 等待【${allPlayers.find((p) => p.playerId === view.activePlayerId)?.displayName ?? "对手"}】完成「${PHASE_LABELS[view.phase]}」...`}
               </div>
             </div>
+
+            {/* Hold'em DLC Community Cards Board (Flop 3 -> River 5) */}
+            {view.config.holdemDlc && view.communityCards.length > 0 && (
+              <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-black/30 border border-[#d4af37]/35 px-4 py-3 flex flex-col items-center gap-2">
+                <div className="w-full flex items-center justify-between text-[11px] text-[#c7d6cf]">
+                  <span className="font-semibold text-[#f5df9c]">
+                    公共牌区（2–10 公共牌 ·{" "}
+                    {view.communityCards.length >= 5 ? "河牌圈 5/5 已全翻" : "翻牌圈 3/5"}）
+                  </span>
+                  <span className="text-[#9eb0a8]">2 张底牌 + 5 张公共牌 → 7 选 5 最佳牌型</span>
+                </div>
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                  {view.communityCards.map((card) => (
+                    <PlayingCard
+                      key={card.instanceId}
+                      rank={card.rank}
+                      suit={card.suit}
+                      kind={card.kind}
+                      size="sm"
+                    />
+                  ))}
+                  {view.communityCards.length < 5 &&
+                    Array.from({ length: 5 - view.communityCards.length }).map((_, idx) => (
+                      <div
+                        key={`pending-river-${idx + view.communityCards.length}`}
+                        className="opacity-55"
+                        title="翻牌圈下注结束后将翻开河牌"
+                      >
+                        <PlayingCard rank={2} suit="spades" size="sm" faceDown />
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
 
             {/* Fold Compensation Private Reward Toast (shows EXACT card drawn on fold) */}
             {view.self.lastFoldRewards.length > 0 &&
@@ -1281,6 +1380,11 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   <button
                     type="button"
                     disabled={!isMyTurn || !selectedCardId}
+                    title={
+                      view.config.holdemDlc
+                        ? "永久删除选中底牌（触发烧牌小丑），保留剩余 2 张底牌"
+                        : "永久删除选中手牌并补抽 1 张新牌"
+                    }
                     onClick={() => {
                       if (selectedCardId) {
                         sendIntent({ type: "BURN_CARD", cardInstanceId: selectedCardId });
@@ -1290,16 +1394,33 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#7b3118] hover:bg-[#993f20] disabled:opacity-35 border border-[#eb9a52]/45 text-xs font-semibold text-[#ffd8b5] cursor-pointer disabled:cursor-not-allowed"
                   >
                     <Flame className="w-3.5 h-3.5" />
-                    烧毁选中牌
+                    {view.config.holdemDlc ? "永久烧毁 (留2张)" : "烧毁选中牌"}
                   </button>
-                  <button
-                    type="button"
-                    disabled={!isMyTurn}
-                    onClick={() => sendIntent({ type: "SKIP_BURN" })}
-                    className="py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 disabled:opacity-35 border border-white/15 text-xs font-medium text-[#e3e9e5] cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    跳过烧牌
-                  </button>
+                  {view.config.holdemDlc ? (
+                    <button
+                      type="button"
+                      disabled={!isMyTurn || !selectedCardId}
+                      title="不永久销毁，将选中底牌放入弃牌堆（洗牌后还能抽到），保留剩余 2 张底牌"
+                      onClick={() => {
+                        if (selectedCardId) {
+                          sendIntent({ type: "DISCARD_CARD", cardInstanceId: selectedCardId });
+                          setSelectedCardId(null);
+                        }
+                      }}
+                      className="py-2.5 px-3 rounded-xl bg-[#25443a] hover:bg-[#2f574b] disabled:opacity-35 border border-[#57c7aa]/40 text-xs font-medium text-[#d8f7ee] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      普通弃置 (留2张)
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!isMyTurn}
+                      onClick={() => sendIntent({ type: "SKIP_BURN" })}
+                      className="py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 disabled:opacity-35 border border-white/15 text-xs font-medium text-[#e3e9e5] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      跳过烧牌
+                    </button>
+                  )}
                 </div>
               )}
 

@@ -46,8 +46,14 @@ function formatDomainEvent(ev: DomainEvent, nameById: Map<string, string>): stri
       return `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵`;
     case "CARD_DEALT":
       return `${name(ev.playerId)} 抽取 ${ev.count} 张牌`;
+    case "COMMUNITY_DEALT":
+      return ev.street === "FLOP"
+        ? `翻牌圈：桌面翻开 ${ev.count} 张公共牌`
+        : `河牌圈：桌面补翻 ${ev.count} 张公共牌`;
     case "CARD_BURNED":
       return `${name(ev.playerId)} 烧毁了 1 张手牌`;
+    case "CARD_DISCARDED":
+      return `${name(ev.playerId)} 弃置 1 张底牌进弃牌堆`;
     case "BET_PLACED":
       return `${name(ev.playerId)} ${ev.isRaise ? "加注" : "跟注"} ${ev.amount}₵`;
     case "PLAYER_FOLDED":

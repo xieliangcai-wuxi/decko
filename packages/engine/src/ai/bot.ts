@@ -8,6 +8,7 @@ interface HandProfile {
 }
 
 const MARKET_RESERVE = 2;
+const HOLDEM_KEEP_HAND_SIZE = 2;
 const CALM_CALLER_ID = "joker-calm-caller";
 const AUCTIONEER_ID = "joker-underground-auctioneer";
 const CALM_CALLER_DISCOUNT = 2;
@@ -37,6 +38,23 @@ function isStrong(category: HandCategory): boolean {
   return category >= HandCategory.TWO_PAIR;
 }
 
+function isHoldemDlc(state: EngineState): boolean {
+  return state.config?.holdemDlc === true;
+}
+
+function evaluateScore(cards: readonly CardInstance[]): number {
+  if (cards.length === 0) return Number.NEGATIVE_INFINITY;
+  let candidates = [...cards];
+  if (candidates.length > 7) {
+    candidates = candidates.sort((left, right) => right.rank - left.rank).slice(0, 7);
+  }
+  try {
+    return evaluateHand(candidates).score;
+  } catch {
+    return Number.NEGATIVE_INFINITY;
+  }
+}
+
 function hasJoker(player: ServerPlayerState, defId: string): boolean {
   return player.jokers.some((joker) => joker.defId === defId);
 }
@@ -60,6 +78,30 @@ function chooseBurnIntent(player: ServerPlayerState): ClientIntent {
     return { type: "SKIP_BURN" };
   }
   return { type: "BURN_CARD", cardInstanceId: lowest.instanceId };
+}
+
+function chooseHoldemBurnIntent(state: EngineState, player: ServerPlayerState): ClientIntent {
+  if (player.burnedThisRound || player.hand.length <= HOLDEM_KEEP_HAND_SIZE) {
+    return { type: "SKIP_BURN" };
+  }
+  const communityCards = state.communityCards ?? [];
+  let bestCard: CardInstance | undefined;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let index = 0; index < player.hand.length; index += 1) {
+    const card = player.hand[index];
+    if (card === undefined) continue;
+    const remaining = player.hand.filter((_, candidateIndex) => candidateIndex !== index);
+    const score = evaluateScore([...remaining, ...communityCards]);
+    if (score > bestScore) {
+      bestScore = score;
+      bestCard = card;
+    }
+  }
+  if (bestCard === undefined) return { type: "SKIP_BURN" };
+  if (bestCard.kind === "starting") {
+    return { type: "BURN_CARD", cardInstanceId: bestCard.instanceId };
+  }
+  return { type: "DISCARD_CARD", cardInstanceId: bestCard.instanceId };
 }
 
 function tryRaise(
@@ -88,7 +130,10 @@ function chooseBettingIntent(
   player: ServerPlayerState,
   rng: SeededRng,
 ): ClientIntent {
-  const profile = profileHand(player.hand);
+  const cards = isHoldemDlc(state)
+    ? [...player.hand, ...(state.communityCards ?? [])]
+    : player.hand;
+  const profile = profileHand(cards);
   const category = profile.category;
   const top = profile.top;
   const chips = Math.max(0, player.chips);
@@ -199,6 +244,7 @@ export function chooseBotIntent(
 
   switch (state.phase) {
     case "BURN":
+      if (isHoldemDlc(state)) return chooseHoldemBurnIntent(state, player);
       return chooseBurnIntent(player);
     case "BETTING":
       return player.folded ? null : chooseBettingIntent(state, player, rng);

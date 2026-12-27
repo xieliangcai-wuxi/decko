@@ -174,14 +174,18 @@ interface BotGameRecord {
   steps: number;
 }
 
-function playBotGame(seed: number, playerCount = 4): BotGameRecord {
+function playBotGame(seed: number, playerCount = 4, holdemDlc = false): BotGameRecord {
   const rng = createSeededRng(seed);
-  const startResult = reduceEngineAction(
-    lobbyWith(playerCount, seed),
-    HOST_ID,
-    { type: "START_GAME" },
-    rng,
-  );
+  let lobby = lobbyWith(playerCount, seed);
+  if (holdemDlc) {
+    lobby = reduceEngineAction(
+      lobby,
+      HOST_ID,
+      { type: "SET_ROOM_CONFIG", holdemDlc: true },
+      rng,
+    ).nextState;
+  }
+  const startResult = reduceEngineAction(lobby, HOST_ID, { type: "START_GAME" }, rng);
   let state = startResult.nextState;
   const events: DomainEvent[] = [...startResult.events];
   const intents: Array<ClientIntent["type"]> = [];
@@ -214,6 +218,48 @@ function playBotGame(seed: number, playerCount = 4): BotGameRecord {
   }
 
   return { intents, events, startedRounds, showdownRounds, state, steps };
+}
+
+function holdemLobbyWith(playerCount: number, seed = 12345): EngineState {
+  return reduceEngineAction(
+    lobbyWith(playerCount, seed),
+    HOST_ID,
+    { type: "SET_ROOM_CONFIG", holdemDlc: true },
+    createSeededRng(seed),
+  ).nextState;
+}
+
+function startedHoldemGame(playerCount: number, seed: number): EngineState {
+  return reduceEngineAction(
+    holdemLobbyWith(playerCount, seed),
+    HOST_ID,
+    { type: "START_GAME" },
+    createSeededRng(seed),
+  ).nextState;
+}
+
+function finishHoldemBurnPhase(state: EngineState): EngineState {
+  let current = state;
+  const rng = createSeededRng(1);
+  let guard = 0;
+  while (current.phase === "BURN") {
+    guard += 1;
+    if (guard > 16) throw new Error("Hold'em BURN phase did not terminate");
+    const actor = activePlayer(current);
+    if (actor.hand.length > 2) {
+      const card = actor.hand[actor.hand.length - 1] ?? actor.hand[0];
+      if (card === undefined) throw new Error("Expected a card to discard during BURN");
+      current = reduceEngineAction(
+        current,
+        actor.playerId,
+        { type: "DISCARD_CARD", cardInstanceId: card.instanceId },
+        rng,
+      ).nextState;
+    } else {
+      current = reduceEngineAction(current, actor.playerId, { type: "SKIP_BURN" }, rng).nextState;
+    }
+  }
+  return current;
 }
 
 describe("lobby helpers", () => {
@@ -1433,6 +1479,510 @@ describe("full four-player bot game", () => {
     expect(second.intents).toEqual(first.intents);
     expect(second.events).toEqual(first.events);
     expect(second.startedRounds).toEqual(first.startedRounds);
+    expect(second.showdownRounds).toEqual(first.showdownRounds);
+    expect(second.state).toEqual(first.state);
+  });
+});
+
+describe("Hold'em DLC", () => {
+  it("initializes defaults and only lets the host toggle the DLC during LOBBY without regressing standard mode", () => {
+    const lobby = lobbyWith(3, 101);
+    expect(lobby.config).toEqual({ holdemDlc: false });
+    expect(lobby.bettingStreet).toBe("SINGLE");
+    expect(lobby.communityDeck).toEqual([]);
+    expect(lobby.communityCards).toEqual([]);
+    const snapshot = JSON.parse(JSON.stringify(lobby)) as EngineState;
+
+    const enabled = reduceEngineAction(
+      lobby,
+      HOST_ID,
+      { type: "SET_ROOM_CONFIG", holdemDlc: true },
+      createSeededRng(1),
+    ).nextState;
+    expect(enabled.config).toEqual({ holdemDlc: true });
+    expect(enabled.bettingStreet).toBe("SINGLE");
+    expect(enabled.communityDeck).toEqual([]);
+    expect(lobby).toEqual(snapshot);
+
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          enabled,
+          "p1",
+          { type: "SET_ROOM_CONFIG", holdemDlc: false },
+          createSeededRng(1),
+        ),
+      "NOT_HOST",
+    );
+
+    const disabled = reduceEngineAction(
+      enabled,
+      HOST_ID,
+      { type: "SET_ROOM_CONFIG", holdemDlc: false },
+      createSeededRng(1),
+    ).nextState;
+    const started = reduceEngineAction(
+      disabled,
+      HOST_ID,
+      { type: "START_GAME" },
+      createSeededRng(101),
+    ).nextState;
+    expect(started.phase).toBe("BURN");
+    expect(started.bettingStreet).toBe("SINGLE");
+    expect(started.communityCards).toEqual([]);
+    expect(started.communityDeck).toEqual([]);
+    for (const player of started.players) {
+      expect(player.hand).toHaveLength(5);
+      expect(player.deck).toHaveLength(9);
+      expect([...player.hand, ...player.deck]).toHaveLength(14);
+    }
+
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          started,
+          HOST_ID,
+          { type: "SET_ROOM_CONFIG", holdemDlc: true },
+          createSeededRng(1),
+        ),
+      "INVALID_PHASE",
+    );
+
+    const standardActor = activePlayer(started);
+    const standardCard = standardActor.hand[0];
+    if (standardCard === undefined) throw new Error("Expected a card in hand");
+    expectEngineError(
+      () =>
+        reduceEngineAction(
+          started,
+          standardActor.playerId,
+          { type: "DISCARD_CARD", cardInstanceId: standardCard.instanceId },
+          createSeededRng(1),
+        ),
+      "INVALID_INTENT",
+    );
+  });
+
+  it("deals 10-card 2-to-6 starting decks, draws three hole cards and reveals a three-card flop", () => {
+    const result = reduceEngineAction(
+      holdemLobbyWith(4, 2025),
+      HOST_ID,
+      { type: "START_GAME" },
+      createSeededRng(2025),
+    );
+    const state = result.nextState;
+    expect(state.config).toEqual({ holdemDlc: true });
+    expect(state.phase).toBe("BURN");
+    expect(state.bettingStreet).toBe("FLOP");
+    expect(state.round).toBe(1);
+    expect(state.pot).toBe(8);
+    expect(state.activePlayerId).toBe("p1");
+    expect(state.communityCards).toHaveLength(3);
+    expect(state.communityDeck).toHaveLength(33);
+    const community = [...(state.communityCards ?? []), ...(state.communityDeck ?? [])];
+    expect(community).toHaveLength(36);
+    expect(new Set(community.map((card) => card.instanceId)).size).toBe(36);
+    expect(community.every((card) => card.rank >= 2 && card.rank <= 10)).toBe(true);
+    expect(result.events).toContainEqual({
+      type: "COMMUNITY_DEALT",
+      street: "FLOP",
+      count: 3,
+    });
+    let dealtEvents = 0;
+    let allDealtThree = true;
+    for (const event of result.events) {
+      if (event.type !== "CARD_DEALT") continue;
+      dealtEvents += 1;
+      if (event.count !== 3) allDealtThree = false;
+    }
+    expect(dealtEvents).toBe(4);
+    expect(allDealtThree).toBe(true);
+    for (const player of state.players) {
+      expect(player.hand).toHaveLength(3);
+      expect(player.deck).toHaveLength(7);
+      expect(player.discard).toEqual([]);
+      expect(player.burnedCards).toEqual([]);
+      const cards = [...player.hand, ...player.deck];
+      expect(cards).toHaveLength(10);
+      expect(new Set(cards.map((card) => card.instanceId)).size).toBe(10);
+      expect(cards.every((card) => card.kind === "starting")).toBe(true);
+      expect(cards.every((card) => card.rank >= 2 && card.rank <= 6)).toBe(true);
+    }
+    expect(sumChips(state) + state.pot).toBe(80);
+  });
+
+  it("forces each player to burn or discard down to two cards during Hold'em BURN", () => {
+    let state = startedHoldemGame(3, 303);
+    const rng = createSeededRng(19);
+    const first = activePlayer(state);
+    const firstId = first.playerId;
+    const burnCard = first.hand[0];
+    if (burnCard === undefined) throw new Error("Expected a card to burn");
+    const deckBefore = first.deck.length;
+    first.jokers = [jokerFromCatalog("joker-ember-alchemy", "test:holdem-ember")];
+    const chipsBefore = first.chips;
+
+    expectEngineError(
+      () => reduceEngineAction(state, firstId, { type: "SKIP_BURN" }, rng),
+      "MUST_REDUCE_HAND",
+    );
+    try {
+      reduceEngineAction(state, firstId, { type: "SKIP_BURN" }, rng);
+      throw new Error("Expected MUST_REDUCE_HAND");
+    } catch (error) {
+      expect(error).toBeInstanceOf(EngineError);
+      expect((error as EngineError).code).toBe("MUST_REDUCE_HAND");
+      expect((error as EngineError).message).toBe(
+        "德州模式下必须烧毁或弃置 1 张底牌，保留 2 张底牌。",
+      );
+    }
+
+    const burnResult = reduceEngineAction(
+      state,
+      firstId,
+      { type: "BURN_CARD", cardInstanceId: burnCard.instanceId },
+      rng,
+    );
+    state = burnResult.nextState;
+    const afterBurn = playerById(state, firstId);
+    expect(afterBurn.hand).toHaveLength(2);
+    expect(afterBurn.hand.some((card) => card.instanceId === burnCard.instanceId)).toBe(false);
+    expect(afterBurn.burnedCards?.map((card) => card.instanceId)).toEqual([burnCard.instanceId]);
+    expect(afterBurn.discard.some((card) => card.instanceId === burnCard.instanceId)).toBe(false);
+    expect(afterBurn.deck).toHaveLength(deckBefore);
+    expect(afterBurn.burnedThisRound).toBe(true);
+    expect(afterBurn.chips).toBe(chipsBefore + 4);
+    expect(burnResult.events).toContainEqual({
+      type: "CARD_BURNED",
+      playerId: firstId,
+      cardInstanceId: burnCard.instanceId,
+    });
+    expect(burnResult.events.some((event) => event.type === "CARD_DEALT")).toBe(false);
+    expect(
+      burnResult.events.some(
+        (event) => event.type === "JOKER_TRIGGERED" && event.playerId === firstId,
+      ),
+    ).toBe(true);
+    expect(state.phase).toBe("BURN");
+    expect(state.activePlayerId).not.toBe(firstId);
+
+    const second = activePlayer(state);
+    const discardCard = second.hand[1] ?? second.hand[0];
+    if (discardCard === undefined) throw new Error("Expected a card to discard");
+    const secondDeckBefore = second.deck.length;
+    const secondBurnedBefore = second.burnedCards?.length ?? 0;
+    const discardResult = reduceEngineAction(
+      state,
+      second.playerId,
+      { type: "DISCARD_CARD", cardInstanceId: discardCard.instanceId },
+      rng,
+    );
+    state = discardResult.nextState;
+    const afterDiscard = playerById(state, second.playerId);
+    expect(afterDiscard.hand).toHaveLength(2);
+    expect(afterDiscard.discard.map((card) => card.instanceId)).toContain(discardCard.instanceId);
+    expect(afterDiscard.burnedCards?.length ?? 0).toBe(secondBurnedBefore);
+    expect(afterDiscard.deck).toHaveLength(secondDeckBefore);
+    expect(afterDiscard.burnedThisRound).toBe(false);
+    expect(discardResult.events).toContainEqual({
+      type: "CARD_DISCARDED",
+      playerId: second.playerId,
+      cardInstanceId: discardCard.instanceId,
+    });
+    expect(discardResult.events.some((event) => event.type === "CARD_DEALT")).toBe(false);
+    expect(state.phase).toBe("BURN");
+    expect(state.activePlayerId).not.toBe(second.playerId);
+
+    const third = activePlayer(state);
+    const thirdCard = third.hand[0];
+    if (thirdCard === undefined) throw new Error("Expected a card to discard");
+    state = reduceEngineAction(
+      state,
+      third.playerId,
+      { type: "DISCARD_CARD", cardInstanceId: thirdCard.instanceId },
+      rng,
+    ).nextState;
+    expect(state.phase).toBe("BETTING");
+    expect(state.bettingStreet).toBe("FLOP");
+    expect(state.activePlayerId).toBe("p1");
+    expect(state.players.every((player) => player.hand.length === 2)).toBe(true);
+  });
+
+  it("allows SKIP_BURN when a player already holds only two cards", () => {
+    const state = startedHoldemGame(2, 304);
+    const actor = activePlayer(state);
+    const trimmed: EngineState = {
+      ...state,
+      players: state.players.map((player) =>
+        player.playerId === actor.playerId ? { ...player, hand: player.hand.slice(0, 2) } : player,
+      ),
+    };
+    const result = reduceEngineAction(
+      trimmed,
+      actor.playerId,
+      { type: "SKIP_BURN" },
+      createSeededRng(1),
+    );
+    expect(result.nextState.phase).toBe("BURN");
+    expect(result.nextState.activePlayerId).not.toBe(actor.playerId);
+    expect(playerById(result.nextState, actor.playerId).hand).toHaveLength(2);
+    expect(
+      result.events.some(
+        (event) => event.type === "CARD_BURNED" || event.type === "CARD_DISCARDED",
+      ),
+    ).toBe(false);
+  });
+
+  it("transitions from FLOP to RIVER after matched bets, reveals two cards and restarts action", () => {
+    let state = finishHoldemBurnPhase(startedHoldemGame(3, 404));
+    const rng = createSeededRng(77);
+    expect(state.phase).toBe("BETTING");
+    expect(state.bettingStreet).toBe("FLOP");
+    expect(state.communityCards).toHaveLength(3);
+    const flop = (state.communityCards ?? []).map((card) => card.instanceId);
+    const firstToAct = state.activePlayerId;
+    expect(firstToAct).not.toBeNull();
+
+    let riverEvents: DomainEvent[] = [];
+    for (let step = 0; step < 3; step += 1) {
+      const actor = activePlayer(state);
+      const result = reduceEngineAction(state, actor.playerId, { type: "CALL" }, rng);
+      state = result.nextState;
+      if (step < 2) {
+        expect(state.phase).toBe("BETTING");
+        expect(state.bettingStreet).toBe("FLOP");
+        expect(state.communityCards).toHaveLength(3);
+      } else {
+        riverEvents = result.events;
+      }
+    }
+
+    expect(state.phase).toBe("BETTING");
+    expect(state.bettingStreet).toBe("RIVER");
+    expect(state.communityCards).toHaveLength(5);
+    expect(state.communityDeck).toHaveLength(31);
+    expect(state.highestBet).toBe(0);
+    expect(state.players.every((player) => player.currentBet === 0)).toBe(true);
+    expect(state.activePlayerId).toBe(firstToAct);
+    expect(riverEvents).toContainEqual({
+      type: "COMMUNITY_DEALT",
+      street: "RIVER",
+      count: 2,
+    });
+    expect((state.communityCards ?? []).slice(0, 3).map((card) => card.instanceId)).toEqual(flop);
+    expect((state.communityCards ?? []).every((card) => card.rank >= 2 && card.rank <= 10)).toBe(
+      true,
+    );
+
+    const firstRiverCall = reduceEngineAction(
+      state,
+      activePlayer(state).playerId,
+      { type: "CALL" },
+      rng,
+    );
+    state = firstRiverCall.nextState;
+    expect(state.phase).toBe("BETTING");
+    expect(state.bettingStreet).toBe("RIVER");
+    expect(firstRiverCall.events.some((event) => event.type === "COMMUNITY_DEALT")).toBe(false);
+
+    for (let step = 0; step < 2; step += 1) {
+      state = reduceEngineAction(
+        state,
+        activePlayer(state).playerId,
+        { type: "CALL" },
+        rng,
+      ).nextState;
+    }
+    expect(state.phase).toBe("SHOWDOWN");
+    const summary = state.showdown;
+    if (summary === null || summary === undefined) throw new Error("Expected a showdown summary");
+    expect(summary.entries).toHaveLength(3);
+    for (const entry of summary.entries) {
+      const player = playerById(state, entry.playerId);
+      expect(entry.handCategoryName).toBe(
+        evaluateHand([...player.hand, ...(state.communityCards ?? [])]).categoryName,
+      );
+      expect(entry.revealedHand).toEqual(player.hand);
+    }
+  });
+
+  it("goes straight to SHOWDOWN without revealing the river when one player remains", () => {
+    let state = finishHoldemBurnPhase(startedHoldemGame(3, 405));
+    const rng = createSeededRng(12);
+    expect(state.bettingStreet).toBe("FLOP");
+    state = reduceEngineAction(
+      state,
+      activePlayer(state).playerId,
+      { type: "FOLD" },
+      rng,
+    ).nextState;
+    expect(state.phase).toBe("BETTING");
+    const secondFold = reduceEngineAction(
+      state,
+      activePlayer(state).playerId,
+      { type: "FOLD" },
+      rng,
+    );
+    state = secondFold.nextState;
+    expect(state.phase).toBe("SHOWDOWN");
+    expect(state.communityCards).toHaveLength(3);
+    expect(state.communityDeck).toHaveLength(33);
+    expect(secondFold.events.some((event) => event.type === "COMMUNITY_DEALT")).toBe(false);
+    expect(state.showdown?.wonByFold).toBe(true);
+    expect(state.showdown?.entries).toHaveLength(1);
+  });
+
+  it("evaluates the best five of all seven cards at showdown", () => {
+    let state = finishHoldemBurnPhase(startedHoldemGame(2, 505));
+    const rng = createSeededRng(3);
+    const flop = [makeCard(10, "hearts"), makeCard(11, "hearts"), makeCard(12, "hearts")];
+    const turnRiver = [makeCard(13, "hearts"), makeCard(2, "clubs")];
+    state.communityCards = flop;
+    state.communityDeck = [...turnRiver, ...(state.communityDeck ?? [])];
+    playerById(state, "p1").hand = [makeCard(14, "hearts"), makeCard(3, "spades")];
+    playerById(state, "host").hand = [makeCard(9, "hearts"), makeCard(9, "spades")];
+
+    for (let step = 0; step < 2; step += 1) {
+      state = reduceEngineAction(
+        state,
+        activePlayer(state).playerId,
+        { type: "CALL" },
+        rng,
+      ).nextState;
+    }
+    expect(state.bettingStreet).toBe("RIVER");
+    expect((state.communityCards ?? []).map((card) => [card.rank, card.suit])).toEqual([
+      [10, "hearts"],
+      [11, "hearts"],
+      [12, "hearts"],
+      [13, "hearts"],
+      [2, "clubs"],
+    ]);
+    for (let step = 0; step < 2; step += 1) {
+      state = reduceEngineAction(
+        state,
+        activePlayer(state).playerId,
+        { type: "CALL" },
+        rng,
+      ).nextState;
+    }
+    expect(state.phase).toBe("SHOWDOWN");
+    const summary = state.showdown;
+    if (summary === null || summary === undefined) throw new Error("Expected a showdown summary");
+    expect(summary.winnerIds).toEqual(["p1"]);
+    expect(summary.wonByFold).toBe(false);
+    const community = state.communityCards ?? [];
+    const hero = playerById(state, "p1");
+    const villain = playerById(state, "host");
+    const heroEntry = summary.entries.find((entry) => entry.playerId === "p1");
+    const villainEntry = summary.entries.find((entry) => entry.playerId === "host");
+    if (heroEntry === undefined || villainEntry === undefined) {
+      throw new Error("Expected both showdown entries");
+    }
+    expect(heroEntry.handCategoryName).toBe(
+      evaluateHand([...hero.hand, ...community]).categoryName,
+    );
+    expect(villainEntry.handCategoryName).toBe(
+      evaluateHand([...villain.hand, ...community]).categoryName,
+    );
+    expect(heroEntry.isWinner).toBe(true);
+    expect(villainEntry.isWinner).toBe(false);
+    expect(evaluateHand(hero.hand).categoryName).toBe("High Card");
+    expect(evaluateHand(villain.hand).categoryName).toBe("One Pair");
+    expect(heroEntry.handCategoryName).toBe("Straight Flush");
+    expect(sumChips(state)).toBe(40);
+  });
+
+  it("lets bots pick the strongest discard and burn or discard it by card kind", () => {
+    const state = startedHoldemGame(2, 606);
+    const actor = activePlayer(state);
+    const community = [makeCard(10, "hearts"), makeCard(11, "hearts"), makeCard(12, "hearts")];
+    const ace = makeCard(14, "hearts");
+    const king = makeCard(13, "hearts");
+    const low = makeCard(2, "clubs");
+    state.communityCards = community;
+    actor.hand = [ace, king, low];
+    const rng = createSeededRng(1);
+    expect(chooseBotIntent(state, actor.playerId, rng)).toEqual({
+      type: "BURN_CARD",
+      cardInstanceId: low.instanceId,
+    });
+
+    const marketCard: CardInstance = {
+      instanceId: "test:holdem-market",
+      defId: "test-holdem-market",
+      rank: 2,
+      suit: "clubs",
+      kind: "market",
+    };
+    actor.hand = [ace, king, marketCard];
+    expect(chooseBotIntent(state, actor.playerId, rng)).toEqual({
+      type: "DISCARD_CARD",
+      cardInstanceId: marketCard.instanceId,
+    });
+  });
+
+  it("lets bots use hole cards plus community cards for betting decisions", () => {
+    const state = finishHoldemBurnPhase(startedHoldemGame(2, 607));
+    const actor = activePlayer(state);
+    const community = [
+      makeCard(2, "hearts"),
+      makeCard(2, "spades"),
+      makeCard(4, "clubs"),
+      makeCard(4, "diamonds"),
+      makeCard(9, "hearts"),
+    ];
+    actor.hand = [makeCard(2, "clubs"), makeCard(3, "diamonds")];
+    state.communityCards = community;
+    state.bettingStreet = "RIVER";
+    state.highestBet = 10;
+    actor.currentBet = 0;
+    actor.chips = 18;
+    actor.hasLoan = false;
+    expect(evaluateHand(actor.hand).categoryName).toBe("High Card");
+    expect(evaluateHand([...actor.hand, ...community]).categoryName).toBe("Full House");
+    const deterministicRng: SeededRng = { next: () => 0, nextInt: () => 0 };
+    expect(chooseBotIntent(state, actor.playerId, deterministicRng)).toEqual({
+      type: "RAISE",
+      amount: 4,
+    });
+  });
+
+  it("auto-plays twelve full four-player Hold'em rounds with bots without deadlock", () => {
+    const first = playBotGame(20240608, 4, true);
+    const second = playBotGame(20240608, 4, true);
+
+    expect(first.state.phase).toBe("GAME_OVER");
+    expect(first.state.round).toBe(12);
+    expect(first.state.config).toEqual({ holdemDlc: true });
+    expect(first.state.pot).toBe(0);
+    expect(first.state.activePlayerId).toBeNull();
+    expect(first.state.players).toHaveLength(4);
+    expect(first.steps).toBeLessThan(50_000);
+    expect(first.intents).toContain("BURN_CARD");
+    expect(first.intents.filter((intent) => intent === "CONTINUE_SHOWDOWN")).toHaveLength(12);
+    expect(first.showdownRounds).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(first.startedRounds.map((entry) => entry.round)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ]);
+    for (const entry of first.startedRounds) {
+      expect(entry.blind).toBe(entry.round <= 4 ? 2 : entry.round <= 8 ? 4 : 6);
+    }
+    let flopEvents = 0;
+    for (const event of first.events) {
+      if (event.type !== "COMMUNITY_DEALT") continue;
+      if (event.street === "FLOP") {
+        expect(event.count).toBe(3);
+        flopEvents += 1;
+      } else {
+        expect(event.count).toBe(2);
+      }
+    }
+    expect(flopEvents).toBe(12);
+
+    expect(second.steps).toBe(first.steps);
+    expect(second.intents).toEqual(first.intents);
+    expect(second.events).toEqual(first.events);
     expect(second.showdownRounds).toEqual(first.showdownRounds);
     expect(second.state).toEqual(first.state);
   });
