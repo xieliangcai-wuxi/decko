@@ -1506,7 +1506,7 @@ describe("Hold'em DLC", () => {
       { type: "SET_ROOM_CONFIG", holdemDlc: true },
       createSeededRng(1),
     ).nextState;
-    expect(enabled.config).toEqual({ holdemDlc: true });
+    expect(enabled.config).toMatchObject({ holdemDlc: true });
     expect(enabled.bettingStreet).toBe("SINGLE");
     expect(enabled.communityDeck).toEqual([]);
     expect(lobby).toEqual(snapshot);
@@ -1578,7 +1578,7 @@ describe("Hold'em DLC", () => {
       createSeededRng(2025),
     );
     const state = result.nextState;
-    expect(state.config).toEqual({ holdemDlc: true });
+    expect(state.config).toMatchObject({ holdemDlc: true });
     expect(state.phase).toBe("BURN");
     expect(state.bettingStreet).toBe("FLOP");
     expect(state.round).toBe(1);
@@ -1961,7 +1961,7 @@ describe("Hold'em DLC", () => {
 
     expect(first.state.phase).toBe("GAME_OVER");
     expect(first.state.round).toBe(12);
-    expect(first.state.config).toEqual({ holdemDlc: true });
+    expect(first.state.config).toMatchObject({ holdemDlc: true });
     expect(first.state.pot).toBe(0);
     expect(first.state.activePlayerId).toBeNull();
     expect(first.state.players).toHaveLength(4);

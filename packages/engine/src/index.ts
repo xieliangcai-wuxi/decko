@@ -9,6 +9,7 @@ import type {
   RoomConfig,
   RoundPhase,
   ShowdownSummary,
+  WildRoundCard,
 } from "@decko/shared";
 
 export interface SeededRng {
@@ -56,6 +57,7 @@ export interface EngineState {
   marketDeck: CardInstance[];
   marketRow: CardInstance[];
   jokerRow: JokerInstance[];
+  activeWildCard?: WildRoundCard | null;
   showdown?: ShowdownSummary | null;
 }
 

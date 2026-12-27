@@ -9,7 +9,9 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("START_GAME") }),
   z.object({
     type: z.literal("SET_ROOM_CONFIG"),
-    holdemDlc: z.boolean(),
+    holdemDlc: z.boolean().optional(),
+    earlyWin60: z.boolean().optional(),
+    wildRounds: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("ADD_BOT"),

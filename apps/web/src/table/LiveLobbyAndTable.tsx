@@ -57,6 +57,8 @@ function eventIcon(ev: DomainEvent): string {
   switch (ev.type) {
     case "ROUND_STARTED":
       return "🃏";
+    case "WILD_ROUND_REVEALED":
+      return ev.card.tier === "red" ? "🔴" : "🔵";
     case "CARD_DEALT":
       return "🎴";
     case "COMMUNITY_DEALT":
@@ -649,49 +651,132 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               )}
             </div>
 
-            {/* Hold'em DLC Toggle Card */}
-            <div className="mt-4 rounded-2xl bg-black/30 border border-[#d4af37]/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-sm font-bold text-[#f7f3e9]">
-                  <Sparkles className="w-4 h-4 text-[#e6c667] shrink-0" />
-                  DLC：德州公共牌模式
-                  <span
+            {/* Room Extensions & Rule Switches Panel */}
+            <div className="mt-4 space-y-2.5">
+              {/* Switch 1: Hold'em DLC */}
+              <div className="rounded-2xl bg-black/30 border border-[#d4af37]/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-sm font-bold text-[#f7f3e9]">
+                    <Sparkles className="w-4 h-4 text-[#e6c667] shrink-0" />
+                    DLC：德州公共牌模式
+                    <span
+                      className={[
+                        "text-[10px] px-2 py-0.5 rounded-full border font-semibold",
+                        view.config.holdemDlc
+                          ? "bg-[#d4af37]/25 border-[#ffe27a] text-[#ffefb8]"
+                          : "bg-white/5 border-white/15 text-[#9eb0a8]",
+                      ].join(" ")}
+                    >
+                      {view.config.holdemDlc ? "已开启" : "关闭"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#9eb0a8] mt-0.5 leading-relaxed">
+                    初始 10 张牌库 · 每轮抽 3 留 2 底牌 · 桌面 2–10 公共牌（Flop 3 张 → River 5
+                    张两街下注）
+                  </p>
+                </div>
+                {isHost && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendIntent({ type: "SET_ROOM_CONFIG", holdemDlc: !view.config.holdemDlc })
+                    }
                     className={[
-                      "text-[10px] px-2 py-0.5 rounded-full border font-semibold",
+                      "px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all cursor-pointer shrink-0",
                       view.config.holdemDlc
-                        ? "bg-[#d4af37]/25 border-[#ffe27a] text-[#ffefb8]"
-                        : "bg-white/5 border-white/15 text-[#9eb0a8]",
+                        ? "bg-[#d4af37] border-[#ffe27a] text-[#14171a]"
+                        : "bg-white/8 border-white/20 text-[#e4ece8] hover:bg-white/15",
                     ].join(" ")}
                   >
-                    {view.config.holdemDlc ? "已开启" : "标准原版"}
-                  </span>
-                </div>
-                <p className="text-[11px] text-[#9eb0a8] mt-1 leading-relaxed">
-                  开启后：初始 10 张牌库 · 每轮抽 3 留 2 底牌 · 桌面 2–10 公共牌（Flop 3 张 → River
-                  5 张两街下注）· 7 选 5 摊牌
-                </p>
+                    {view.config.holdemDlc ? "关闭" : "开启"}
+                  </button>
+                )}
               </div>
-              {isHost ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    sendIntent({
-                      type: "SET_ROOM_CONFIG",
-                      holdemDlc: !view.config.holdemDlc,
-                    })
-                  }
-                  className={[
-                    "px-4 py-2 rounded-full text-xs font-bold border transition-all cursor-pointer shrink-0",
-                    view.config.holdemDlc
-                      ? "bg-[#d4af37] border-[#ffe27a] text-[#14171a] shadow-[0_0_16px_rgba(212,175,55,0.35)]"
-                      : "bg-white/8 border-white/20 text-[#e4ece8] hover:bg-white/15",
-                  ].join(" ")}
-                >
-                  {view.config.holdemDlc ? "切换回标准原版" : "开启德州 DLC"}
-                </button>
-              ) : (
-                <span className="text-[11px] text-[#9eb0a8] shrink-0">由房主切换模式</span>
-              )}
+
+              {/* Switch 2 & 3: 60₵ Early Win + Wild Rounds */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="rounded-2xl bg-black/30 border border-white/15 px-4 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#f7f3e9]">
+                      <Trophy className="w-3.5 h-3.5 text-[#e6c667] shrink-0" />
+                      60₵ 提前获胜线
+                      <span
+                        className={[
+                          "text-[10px] px-1.5 py-0.5 rounded-full border",
+                          view.config.earlyWin60
+                            ? "bg-[#d4af37]/25 border-[#ffe27a] text-[#ffefb8]"
+                            : "bg-white/5 border-white/15 text-[#9eb0a8]",
+                        ].join(" ")}
+                      >
+                        {view.config.earlyWin60 ? "已开启" : "关闭"}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-[#9eb0a8] mt-0.5">
+                      任意牌手率先达 60₵ 立即触发终局结算
+                    </p>
+                  </div>
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendIntent({
+                          type: "SET_ROOM_CONFIG",
+                          earlyWin60: !view.config.earlyWin60,
+                        })
+                      }
+                      className={[
+                        "px-3 py-1 rounded-full text-[11px] font-bold border cursor-pointer shrink-0",
+                        view.config.earlyWin60
+                          ? "bg-[#d4af37] border-[#ffe27a] text-[#14171a]"
+                          : "bg-white/8 border-white/20 text-[#e4ece8] hover:bg-white/15",
+                      ].join(" ")}
+                    >
+                      {view.config.earlyWin60 ? "关闭" : "开启"}
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-2xl bg-black/30 border border-white/15 px-4 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#f7f3e9]">
+                      <Flame className="w-3.5 h-3.5 text-[#ff8e8e] shrink-0" />
+                      特殊万能回合
+                      <span
+                        className={[
+                          "text-[10px] px-1.5 py-0.5 rounded-full border",
+                          view.config.wildRounds
+                            ? "bg-[#b83b3b]/30 border-[#ff9c9c] text-[#ffd6d6]"
+                            : "bg-white/5 border-white/15 text-[#9eb0a8]",
+                        ].join(" ")}
+                      >
+                        {view.config.wildRounds ? "已开启" : "关闭"}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-[#9eb0a8] mt-0.5">
+                      第 3/5/7 轮红卡变数 · 第 9–12 轮蓝卡高额奖金
+                    </p>
+                  </div>
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendIntent({
+                          type: "SET_ROOM_CONFIG",
+                          wildRounds: !view.config.wildRounds,
+                        })
+                      }
+                      className={[
+                        "px-3 py-1 rounded-full text-[11px] font-bold border cursor-pointer shrink-0",
+                        view.config.wildRounds
+                          ? "bg-[#d4af37] border-[#ffe27a] text-[#14171a]"
+                          : "bg-white/8 border-white/20 text-[#e4ece8] hover:bg-white/15",
+                      ].join(" ")}
+                    >
+                      {view.config.wildRounds ? "关闭" : "开启"}
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-6">
@@ -790,6 +875,16 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
             {view.config.holdemDlc && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#2e7d6b]/30 border border-[#57c7aa]/50 text-[#aef5e2] font-semibold">
                 德州 DLC
+              </span>
+            )}
+            {view.config.earlyWin60 && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#d4af37]/20 border border-[#e6c667]/50 text-[#ffefb8] font-semibold">
+                60₵ 撞线
+              </span>
+            )}
+            {view.config.wildRounds && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#b83b3b]/25 border border-[#ff9c9c]/50 text-[#ffd6d6] font-semibold">
+                特殊回合
               </span>
             )}
           </div>
@@ -1080,6 +1175,33 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     : `⏳ 等待【${allPlayers.find((p) => p.playerId === view.activePlayerId)?.displayName ?? "对手"}】完成「${PHASE_LABELS[view.phase]}」...`}
               </div>
             </div>
+
+            {/* Active Red / Blue Wild Round Card Banner */}
+            {view.activeWildCard && (
+              <div
+                className={[
+                  "relative z-10 w-full max-w-2xl rounded-2xl px-4 py-2 border flex items-center justify-between gap-3 shadow-md",
+                  view.activeWildCard.tier === "red"
+                    ? "bg-[#4a181c]/80 border-[#ff8e8e]/65 text-[#ffe3e3]"
+                    : "bg-[#152e52]/80 border-[#79b8ff]/65 text-[#e0f0ff]",
+                ].join(" ")}
+              >
+                <div className="flex items-center gap-2 text-xs">
+                  <span
+                    className={[
+                      "px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0",
+                      view.activeWildCard.tier === "red"
+                        ? "bg-[#c83e37] text-white"
+                        : "bg-[#2f6db5] text-white",
+                    ].join(" ")}
+                  >
+                    {view.activeWildCard.tier === "red" ? "红色特殊回合" : "蓝色高奖回合"}
+                  </span>
+                  <span className="font-bold">{view.activeWildCard.name}</span>
+                  <span className="opacity-90">· {view.activeWildCard.effectText}</span>
+                </div>
+              </div>
+            )}
 
             {/* Hold'em DLC Community Cards Board (Flop 3 -> River 5) */}
             {view.config.holdemDlc && view.communityCards.length > 0 && (

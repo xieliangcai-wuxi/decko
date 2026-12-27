@@ -47,6 +47,8 @@ function formatDomainEvent(ev: DomainEvent, nameById: Map<string, string>): stri
       return ev.houseBonus
         ? `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵ · 银行注水 +${ev.houseBonus}₵`
         : `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵`;
+    case "WILD_ROUND_REVEALED":
+      return `${ev.card.tier === "red" ? "红色" : "蓝色"}特殊回合「${ev.card.name}」：${ev.card.effectText}`;
     case "CARD_DEALT":
       return `${name(ev.playerId)} 抽取 ${ev.count} 张牌`;
     case "COMMUNITY_DEALT":

@@ -17,6 +17,15 @@ export type RoundPhase =
 
 export interface RoomConfig {
   holdemDlc: boolean;
+  earlyWin60?: boolean;
+  wildRounds?: boolean;
+}
+
+export interface WildRoundCard {
+  id: string;
+  tier: "red" | "blue";
+  name: string;
+  effectText: string;
 }
 
 export type BettingStreet = "SINGLE" | "FLOP" | "RIVER";
@@ -112,11 +121,13 @@ export interface PlayerView {
   opponents: PlayerPublicView[];
   marketCards: CardInstance[];
   marketJokers: JokerInstance[];
+  activeWildCard: WildRoundCard | null;
   showdown: ShowdownSummary | null;
 }
 
 export type DomainEvent =
   | { type: "ROUND_STARTED"; round: number; blind: number; houseBonus?: number }
+  | { type: "WILD_ROUND_REVEALED"; round: number; card: WildRoundCard }
   | { type: "CARD_DEALT"; playerId: string; count: number }
   | { type: "COMMUNITY_DEALT"; street: "FLOP" | "RIVER"; count: number }
   | { type: "CARD_BURNED"; playerId: string; cardInstanceId: string }

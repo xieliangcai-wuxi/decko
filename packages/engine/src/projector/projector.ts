@@ -136,6 +136,7 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
     opponents,
     marketCards: state.marketRow.map(cloneCard),
     marketJokers: state.jokerRow.map(cloneJoker),
+    activeWildCard: state.activeWildCard ? { ...state.activeWildCard } : null,
     showdown: state.showdown == null ? null : cloneShowdown(state.showdown),
   };
 }
