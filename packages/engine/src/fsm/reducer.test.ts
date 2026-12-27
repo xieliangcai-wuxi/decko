@@ -415,7 +415,7 @@ describe("START_GAME", () => {
     expect(state.round).toBe(1);
     expect(state.seed).toBe(2024);
     expect(state.currentBlind).toBe(2);
-    expect(state.pot).toBe(8);
+    expect(state.pot).toBe(12);
     expect(state.highestBet).toBe(0);
     expect(state.dealerSeatIndex).toBe(0);
     expect(state.marketRow).toHaveLength(4);
@@ -451,7 +451,7 @@ describe("START_GAME", () => {
     for (const event of result.events) {
       if (event.type === "ROUND_STARTED") {
         roundStartedCount += 1;
-        expect(event).toEqual({ type: "ROUND_STARTED", round: 1, blind: 2 });
+        expect(event).toEqual({ type: "ROUND_STARTED", round: 1, blind: 2, houseBonus: 4 });
       }
       if (event.type === "CARD_DEALT") {
         cardDealtCount += 1;
@@ -695,7 +695,7 @@ describe("BETTING phase", () => {
     rigWinningHandFor(state, winner.playerId);
     const potBefore = state.pot;
     const chipsBefore = winner.chips;
-    expect(potBefore).toBe(8);
+    expect(potBefore).toBe(12);
 
     const raiseResult = reduceEngineAction(
       state,
@@ -757,7 +757,7 @@ describe("BETTING phase", () => {
       amount: potBefore + 16,
     });
     expect(state.activePlayerId).toBe(HOST_ID);
-    expect(sumChips(state)).toBe(80);
+    expect(sumChips(state)).toBe(84);
 
     const continued = reduceEngineAction(state, HOST_ID, { type: "CONTINUE_SHOWDOWN" }, rng);
     state = continued.nextState;
@@ -816,8 +816,8 @@ describe("BETTING phase", () => {
     );
     expect(response.events.some((event) => event.type === "POT_AWARDED")).toBe(true);
     expect(playerById(state, raiser.playerId).chips).toBe(raiserChipsBefore - 2);
-    expect(playerById(state, first.playerId).chips).toBe(18 - 2 + 16);
-    expect(sumChips(state)).toBe(80);
+    expect(playerById(state, first.playerId).chips).toBe(18 - 2 + 20);
+    expect(sumChips(state)).toBe(84);
 
     state = continueShowdown(state, rng, first.playerId);
     expect(state.phase).toBe("MARKET");
@@ -935,7 +935,7 @@ describe("BETTING phase", () => {
     expect(state.round).toBe(2);
     expect(state.currentBlind).toBe(2);
     expect(state.dealerSeatIndex).toBe(1);
-    expect(state.pot).toBe(6);
+    expect(state.pot).toBe(10);
     expect(state.showdown).toBeNull();
     expect(playerById(state, survivor.playerId).chips).toBe(18 + potBefore - 2);
     expect(state.players.every((player) => !player.folded)).toBe(true);
@@ -1084,7 +1084,7 @@ describe("MARKET phase", () => {
     expect(state.phase).toBe("MARKET");
     expect(state.showdown).toBeNull();
     expect(state.pot).toBe(0);
-    expect(playerById(state, winner.playerId).chips).toBe(18 + 6);
+    expect(playerById(state, winner.playerId).chips).toBe(18 + 10);
     expectEngineError(
       () => reduceEngineAction(state, winner.playerId, { type: "SKIP_BUY" }, rng),
       "NOT_YOUR_TURN",
@@ -1098,6 +1098,8 @@ describe("MARKET phase", () => {
 
     const jokerTarget = state.jokerRow[0];
     if (jokerTarget === undefined) throw new Error("Expected a joker in the row");
+    const firstBuyerSubsidy = playerById(state, firstBuyerId).marketSubsidy ?? 0;
+    const expectedJokerCost = Math.max(0, jokerTarget.cost - firstBuyerSubsidy);
     const jokerBuy = reduceEngineAction(
       state,
       firstBuyerId,
@@ -1107,7 +1109,7 @@ describe("MARKET phase", () => {
     state = jokerBuy.nextState;
     const afterJokerBuy = playerById(state, firstBuyerId);
 
-    expect(afterJokerBuy.chips).toBe(18 - jokerTarget.cost);
+    expect(afterJokerBuy.chips).toBe(18 - expectedJokerCost);
     expect(afterJokerBuy.jokers.map((joker) => joker.instanceId)).toContain(jokerTarget.instanceId);
     expect(state.jokerRow.map((joker) => joker.defId)).not.toContain(jokerTarget.defId);
     expect(state.jokerRow).toHaveLength(3);
@@ -1119,7 +1121,7 @@ describe("MARKET phase", () => {
       type: "CARD_BOUGHT",
       playerId: firstBuyerId,
       defId: jokerTarget.defId,
-      cost: jokerTarget.cost,
+      cost: expectedJokerCost,
     });
 
     expect(state.phase).toBe("MARKET");
@@ -1133,7 +1135,9 @@ describe("MARKET phase", () => {
     const cardCost = cardTarget.cost ?? 0;
     const deckBefore = state.marketDeck.map((card) => card.instanceId);
     const rowBefore = state.marketRow.map((card) => card.instanceId);
-    const secondChipsBefore = playerById(state, secondBuyerId).chips;
+    const secondBuyerBefore = playerById(state, secondBuyerId);
+    const secondChipsBefore = secondBuyerBefore.chips;
+    const expectedCardCost = Math.max(0, cardCost - (secondBuyerBefore.marketSubsidy ?? 0));
 
     const cardBuy = reduceEngineAction(
       state,
@@ -1148,14 +1152,14 @@ describe("MARKET phase", () => {
       type: "CARD_BOUGHT",
       playerId: secondBuyerId,
       defId: cardTarget.defId,
-      cost: cardCost,
+      cost: expectedCardCost,
     });
-    expect(afterCardBuy.chips).toBe(secondChipsBefore - cardCost - 2);
+    expect(afterCardBuy.chips).toBe(secondChipsBefore - expectedCardCost - 2);
     expect(afterCardBuy.discard.map((card) => card.instanceId)).toContain(cardTarget.instanceId);
     expect(state.phase).toBe("BURN");
     expect(state.round).toBe(2);
     expect(state.currentBlind).toBe(2);
-    expect(state.pot).toBe(6);
+    expect(state.pot).toBe(10);
     expect(state.dealerSeatIndex).toBe(1);
     expect(state.marketRow.map((card) => card.instanceId)).not.toContain(cardTarget.instanceId);
     expect(state.marketRow).toHaveLength(4);
@@ -1197,13 +1201,16 @@ describe("MARKET phase", () => {
     );
     const after = playerById(result.nextState, buyerId);
 
+    const subsidy = buyer.marketSubsidy ?? 0;
+    const expectedCost = Math.max(0, baseCost - 2 - subsidy);
     expect(baseCost).toBeGreaterThanOrEqual(2);
-    expect(after.chips).toBe(chipsBefore - (baseCost - 2));
+    expect(subsidy).toBeGreaterThanOrEqual(2);
+    expect(after.chips).toBe(chipsBefore - expectedCost);
     expect(result.events).toContainEqual({
       type: "CARD_BOUGHT",
       playerId: buyerId,
       defId: target.defId,
-      cost: baseCost - 2,
+      cost: expectedCost,
     });
     expect(
       result.events.some(
@@ -1232,12 +1239,12 @@ describe("game over and loans", () => {
     expect(state.round).toBe(12);
     expect(state.showdown?.winnerIds).toEqual([borrower.playerId]);
     expect(state.showdown?.wonByFold).toBe(false);
-    expect(state.showdown?.potAwarded).toBe(4);
+    expect(state.showdown?.potAwarded).toBe(8);
     expect(state.activePlayerId).toBe(HOST_ID);
     state = continueShowdown(state, rng);
     expect(state.phase).toBe("MARKET");
     expect(state.showdown).toBeNull();
-    expect(playerById(state, borrower.playerId).chips).toBe(18 + 15 + 4);
+    expect(playerById(state, borrower.playerId).chips).toBe(18 + 15 + 8);
     const beforeSettlement = playerById(state, borrower.playerId).chips;
 
     const eventsBeforeMarket: DomainEvent[] = [];
@@ -1258,7 +1265,7 @@ describe("game over and loans", () => {
     const settled = playerById(state, borrower.playerId);
     expect(settled.chips).toBe(beforeSettlement - 20);
     expect(settled.hasLoan).toBe(true);
-    expect(sumChips(state)).toBe(40 + 15 - 20);
+    expect(sumChips(state)).toBe(40 + 4 + 15 - 20);
 
     const ended: Extract<DomainEvent, { type: "GAME_ENDED" }>[] = [];
     for (const event of finalEvents) {
@@ -1268,7 +1275,7 @@ describe("game over and loans", () => {
     const gameEnded = ended[0];
     if (gameEnded === undefined) throw new Error("Expected GAME_ENDED");
     expect(gameEnded.standings).toHaveLength(2);
-    expect(gameEnded.standings.map((entry) => entry.chips)).toEqual([18, 17]);
+    expect(gameEnded.standings.map((entry) => entry.chips)).toEqual([21, 18]);
     expect(gameEnded.standings).toEqual(
       [...state.players]
         .sort((left, right) => right.chips - left.chips || left.seatIndex - right.seatIndex)
@@ -1575,7 +1582,7 @@ describe("Hold'em DLC", () => {
     expect(state.phase).toBe("BURN");
     expect(state.bettingStreet).toBe("FLOP");
     expect(state.round).toBe(1);
-    expect(state.pot).toBe(8);
+    expect(state.pot).toBe(12);
     expect(state.activePlayerId).toBe("p1");
     expect(state.communityCards).toHaveLength(3);
     expect(state.communityDeck).toHaveLength(33);
@@ -1608,7 +1615,7 @@ describe("Hold'em DLC", () => {
       expect(cards.every((card) => card.kind === "starting")).toBe(true);
       expect(cards.every((card) => card.rank >= 2 && card.rank <= 6)).toBe(true);
     }
-    expect(sumChips(state) + state.pot).toBe(80);
+    expect(sumChips(state) + state.pot).toBe(84);
   });
 
   it("forces each player to burn or discard down to two cards during Hold'em BURN", () => {
@@ -1890,7 +1897,7 @@ describe("Hold'em DLC", () => {
     expect(evaluateHand(hero.hand).categoryName).toBe("High Card");
     expect(evaluateHand(villain.hand).categoryName).toBe("One Pair");
     expect(heroEntry.handCategoryName).toBe("Straight Flush");
-    expect(sumChips(state)).toBe(40);
+    expect(sumChips(state)).toBe(44);
   });
 
   it("lets bots pick the strongest discard and burn or discard it by card kind", () => {

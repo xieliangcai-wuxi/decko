@@ -90,6 +90,8 @@ export interface PlayerSelfView extends PlayerPublicView {
   currentHandCategoryName: string;
   /** Market card(s) granted to this player when they last folded (private to self). */
   lastFoldRewards: CardInstance[];
+  /** Free spending subsidy earned from showdown hand strength for the current MARKET phase. */
+  marketSubsidy: number;
 }
 
 export interface PlayerView {
@@ -114,7 +116,7 @@ export interface PlayerView {
 }
 
 export type DomainEvent =
-  | { type: "ROUND_STARTED"; round: number; blind: number }
+  | { type: "ROUND_STARTED"; round: number; blind: number; houseBonus?: number }
   | { type: "CARD_DEALT"; playerId: string; count: number }
   | { type: "COMMUNITY_DEALT"; street: "FLOP" | "RIVER"; count: number }
   | { type: "CARD_BURNED"; playerId: string; cardInstanceId: string }

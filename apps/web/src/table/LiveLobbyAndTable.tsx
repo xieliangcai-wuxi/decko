@@ -1670,7 +1670,9 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   </h3>
                   <p className="text-xs text-[#9eb0a8]">
                     {view.phase === "MARKET" && isMyTurn
-                      ? "点击任意可负担的市场牌或小丑牌直接购买；可随时先收起查看桌面"
+                      ? view.self.marketSubsidy > 0
+                        ? `🎁 本轮落败牌型为你补贴减免 -${view.self.marketSubsidy}₵（可与小丑折扣叠加）；点击可负担卡牌购买`
+                        : "点击任意可负担的市场牌或小丑牌直接购买；可随时先收起查看桌面"
                       : "随时提前规划购买目标；轮到你进商店时即可直接点击购买"}
                   </p>
                 </div>
@@ -1716,7 +1718,11 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 <div className="text-xs text-[#b6c2bd] mb-3">超自然市场牌</div>
                 <div className="flex flex-wrap justify-center gap-4">
                   {view.marketCards.map((card) => {
-                    const affordable = (card.cost ?? 0) <= view.self.chips;
+                    const effectiveCost =
+                      view.phase === "MARKET" && isMyTurn
+                        ? Math.max(0, (card.cost ?? 0) - view.self.marketSubsidy)
+                        : (card.cost ?? 0);
+                    const affordable = effectiveCost <= view.self.chips;
                     const canBuy = view.phase === "MARKET" && isMyTurn && affordable;
                     return (
                       <div key={card.instanceId} className="relative flex flex-col items-center">
@@ -1731,7 +1737,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             kind={card.kind}
                             title={card.title}
                             effectText={card.effectText}
-                            cost={card.cost}
+                            cost={effectiveCost}
                             onClick={
                               canBuy
                                 ? () => {
@@ -1747,8 +1753,13 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             }
                           />
                         </div>
+                        {view.phase === "MARKET" && isMyTurn && view.self.marketSubsidy > 0 && (
+                          <span className="mt-1 text-[10px] text-[#7ae6c8]">
+                            补贴价 {effectiveCost}₵（原价 {card.cost ?? 0}₵）
+                          </span>
+                        )}
                         {!affordable && view.phase === "MARKET" && isMyTurn && (
-                          <span className="mt-1 text-[10px] text-[#e69a9a]">筹码不足</span>
+                          <span className="mt-0.5 text-[10px] text-[#e69a9a]">筹码不足</span>
                         )}
                       </div>
                     );
@@ -1760,7 +1771,11 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 <div className="text-xs text-[#b6c2bd] mb-3">规则改写小丑牌</div>
                 <div className="flex flex-wrap justify-center gap-4">
                   {view.marketJokers.map((joker) => {
-                    const affordable = joker.cost <= view.self.chips;
+                    const effectiveCost =
+                      view.phase === "MARKET" && isMyTurn
+                        ? Math.max(0, joker.cost - view.self.marketSubsidy)
+                        : joker.cost;
+                    const affordable = effectiveCost <= view.self.chips;
                     const canBuy = view.phase === "MARKET" && isMyTurn && affordable;
                     return (
                       <div key={joker.instanceId} className="relative flex flex-col items-center">
@@ -1774,7 +1789,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             name={joker.name}
                             trigger={joker.trigger}
                             effectText={joker.effectText}
-                            cost={joker.cost}
+                            cost={effectiveCost}
                             onClick={
                               canBuy
                                 ? () => {
@@ -1790,8 +1805,13 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             }
                           />
                         </div>
+                        {view.phase === "MARKET" && isMyTurn && view.self.marketSubsidy > 0 && (
+                          <span className="mt-1 text-[10px] text-[#7ae6c8]">
+                            补贴价 {effectiveCost}₵（原价 {joker.cost}₵）
+                          </span>
+                        )}
                         {!affordable && view.phase === "MARKET" && isMyTurn && (
-                          <span className="mt-1 text-[10px] text-[#e69a9a]">筹码不足</span>
+                          <span className="mt-0.5 text-[10px] text-[#e69a9a]">筹码不足</span>
                         )}
                       </div>
                     );

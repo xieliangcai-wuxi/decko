@@ -44,7 +44,9 @@ function formatDomainEvent(ev: DomainEvent, nameById: Map<string, string>): stri
   const name = (id: string) => nameById.get(id) ?? id.slice(0, 6);
   switch (ev.type) {
     case "ROUND_STARTED":
-      return `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵`;
+      return ev.houseBonus
+        ? `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵ · 银行注水 +${ev.houseBonus}₵`
+        : `第 ${ev.round} 轮开始 · 盲注 ${ev.blind}₵`;
     case "CARD_DEALT":
       return `${name(ev.playerId)} 抽取 ${ev.count} 张牌`;
     case "COMMUNITY_DEALT":

@@ -112,6 +112,7 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
     currentHandCategoryName:
       handWithCommunity.length > 0 ? evaluateHand(handWithCommunity).categoryName : "",
     lastFoldRewards: [...(selfPlayer.lastFoldRewards ?? [])],
+    marketSubsidy: Math.max(0, Math.trunc(selfPlayer.marketSubsidy ?? 0)),
   };
   const opponents = state.players
     .filter((player) => player.playerId !== viewerId)

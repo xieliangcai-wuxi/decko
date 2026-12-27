@@ -484,9 +484,12 @@ function beginRound(state: DraftState, round: number, rng: SeededRng, events: Do
     player.folded = false;
     player.burnedThisRound = false;
     player.lastFoldRewards = [];
+    player.marketSubsidy = 0;
   }
 
-  events.push({ type: "ROUND_STARTED", round, blind: state.currentBlind });
+  const houseBonus = round <= 4 ? 4 : round <= 8 ? 6 : 8;
+  state.pot += houseBonus;
+  events.push({ type: "ROUND_STARTED", round, blind: state.currentBlind, houseBonus });
 
   for (const player of players) {
     const payment = Math.min(state.currentBlind, Math.max(0, player.chips));
@@ -785,6 +788,15 @@ function resolveShowdown(state: DraftState, events: DomainEvent[]): void {
   const eligible = active.filter((player) => !winnerSet.has(player.playerId));
   const eligibleIds = eligible.map((player) => player.playerId);
   state.marketEligiblePlayerIds = eligibleIds;
+
+  for (const player of state.players) {
+    if (eligibleIds.includes(player.playerId)) {
+      const cat = evaluationsByPlayerId.get(player.playerId)?.category ?? 0;
+      player.marketSubsidy = cat >= 3 ? 5 : cat === 2 ? 4 : cat === 1 ? 3 : 2;
+    } else {
+      player.marketSubsidy = 0;
+    }
+  }
 
   state.phase = "SHOWDOWN";
   const ordered = orderedPlayers(state);
@@ -1131,7 +1143,8 @@ function handleBuyCard(
 
   const modifiers = runHooks(state, actorId, "BUY", rng, events);
   const discount = getDiscount(modifiers, "buyDiscount");
-  const cost = Math.max(0, baseCost - discount);
+  const subsidy = Math.max(0, Math.trunc(player.marketSubsidy ?? 0));
+  const cost = Math.max(0, baseCost - discount - subsidy);
   if (player.chips < cost) {
     throw new EngineError(
       "INSUFFICIENT_CHIPS",

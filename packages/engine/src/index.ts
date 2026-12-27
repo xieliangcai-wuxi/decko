@@ -32,6 +32,7 @@ export interface ServerPlayerState {
   discard: CardInstance[];
   burnedCards?: CardInstance[];
   lastFoldRewards?: CardInstance[];
+  marketSubsidy?: number;
   jokers: JokerInstance[];
 }
 
