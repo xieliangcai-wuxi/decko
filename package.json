@@ -7,6 +7,7 @@
   "scripts": {
     "dev:web": "npm --workspace @decko/web run dev",
     "dev:server": "npm --workspace @decko/server run dev",
+    "start": "npm --workspace @decko/server run start",
     "build": "npm --workspaces --if-present run build",
     "typecheck": "npm --workspaces --if-present run typecheck",
     "lint": "biome check .",

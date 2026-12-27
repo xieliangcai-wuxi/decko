@@ -36,8 +36,11 @@ function resolveWsBaseUrl(): string {
     return envUrl;
   }
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const host = window.location.hostname || "localhost";
-  return `${protocol}//${host}:8787`;
+  if (window.location.port === "5173") {
+    const host = window.location.hostname || "localhost";
+    return `${protocol}//${host}:8787`;
+  }
+  return `${protocol}//${window.location.host}`;
 }
 
 function formatDomainEvent(ev: DomainEvent, nameById: Map<string, string>): string {

@@ -111,7 +111,7 @@ export function JokerCard({
       )}
       {/* Optional custom illustration background (drop PNG in public/art/jokers/<defId>.png) */}
       {artSrc && (
-        <>
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[11px]">
           <img
             src={artSrc}
             alt=""
@@ -122,14 +122,14 @@ export function JokerCard({
               if (artDefId !== null) setArtState({ defId: artDefId, status: "failed" });
             }}
             className={[
-              "pointer-events-none absolute inset-0 w-full h-full rounded-[11px] object-cover transition-opacity duration-300",
+              "pointer-events-none absolute inset-0 w-full h-full object-cover transition-opacity duration-300",
               artLoaded ? "opacity-90 group-hover:scale-105 transition-transform" : "opacity-0",
             ].join(" ")}
           />
           {artLoaded && (
-            <div className="pointer-events-none absolute inset-0 rounded-[11px] bg-gradient-to-b from-black/75 via-black/25 to-black/90" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/75 via-black/25 to-black/90" />
           )}
-        </>
+        </div>
       )}
 
       {/* Inner brass frame */}

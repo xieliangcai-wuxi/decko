@@ -25,7 +25,7 @@ export function DeckInspectorModal({
   const [tab, setTab] = useState<InspectorTab>("draw");
 
   useEffect(() => {
-    if (open) setTab("draw");
+    if (!open) setTab("draw");
   }, [open]);
 
   if (!open) return null;

@@ -1,5 +1,8 @@
 import { Buffer } from "node:buffer";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
+import { extname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { EngineError } from "@decko/engine";
 import {
   type ClientIntent,
@@ -36,6 +39,20 @@ interface SocketContext {
 }
 
 const DEFAULT_PORT = 8787;
+const WEB_DIST_DIR = resolve(fileURLToPath(new URL("../../web/dist", import.meta.url)));
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+};
 
 export function createDeckoServer(options: DeckoServerOptions = {}): DeckoServer {
   const requestedPort = options.port ?? DEFAULT_PORT;
@@ -353,6 +370,26 @@ function handleHttpRequest(
     sendJsonResponse(response, 200, { ok: true, rooms: roomManager.getRoomCount() });
     return;
   }
+
+  if (method === "GET" && existsSync(WEB_DIST_DIR)) {
+    const cleanPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+    const candidate = resolve(WEB_DIST_DIR, `.${cleanPath}`);
+    const safePath =
+      candidate.startsWith(WEB_DIST_DIR) && existsSync(candidate) && statSync(candidate).isFile()
+        ? candidate
+        : resolve(WEB_DIST_DIR, "index.html");
+    if (safePath.startsWith(WEB_DIST_DIR) && existsSync(safePath) && statSync(safePath).isFile()) {
+      const content = readFileSync(safePath);
+      const mime = STATIC_MIME_TYPES[extname(safePath).toLowerCase()] ?? "application/octet-stream";
+      response.writeHead(200, {
+        "content-type": mime,
+        "content-length": content.byteLength,
+      });
+      response.end(content);
+      return;
+    }
+  }
+
   sendJsonResponse(response, 404, { ok: false, error: "NOT_FOUND" });
 }
 

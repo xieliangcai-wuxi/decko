@@ -136,13 +136,104 @@ function getEffectiveMarketCost(
   baseCost: number,
   marketSubsidy: number,
   wildMarketDiscount: number,
+  buyDiscount = 0,
 ): number {
   return Math.max(
     0,
     Math.max(0, Math.trunc(baseCost)) -
+      Math.max(0, Math.trunc(buyDiscount)) -
       Math.max(0, Math.trunc(marketSubsidy)) -
       Math.max(0, wildMarketDiscount),
   );
+}
+
+interface MarketCheckoutPreview {
+  buyDiscount: number;
+  chipDelta: number;
+}
+
+/**
+ * PlayerView does not expose evaluated hook modifiers, so mirror the BUY hooks from
+ * packages/engine/src/cards/{jokers-pack,market-black,market-red}.ts here. Keep this
+ * table in sync with the engine whenever a BUY trigger or its condition changes.
+ */
+function getMarketCheckoutPreview(view: PlayerView): MarketCheckoutPreview {
+  const effectiveCards = [...view.self.hand, ...view.communityCards];
+  const countSuit = (suit: CardInstance["suit"]) =>
+    effectiveCards.filter((card) => card.suit === suit).length;
+  const highCards = effectiveCards.filter((card) => card.rank >= 10).length;
+  const equippedJokerCount = view.self.jokers.length;
+  let buyDiscount = 0;
+  let chipDelta = 0;
+
+  for (const joker of view.self.jokers) {
+    switch (joker.defId) {
+      case "joker-underground-auctioneer":
+        buyDiscount += 2;
+        break;
+      case "joker-bargain-apprentice":
+        chipDelta += 2;
+        break;
+      case "joker-ribbon-appraiser":
+        if (view.round % 2 === 0) buyDiscount += 1;
+        else chipDelta += 1;
+        break;
+      case "joker-box-holder":
+        if (countSuit("hearts") === 0) chipDelta += 1;
+        break;
+      case "joker-blue-velvet-butler":
+        if (equippedJokerCount >= 3) chipDelta += 1;
+        else buyDiscount += 1;
+        break;
+      case "joker-midnight-bookkeeper":
+        if (view.self.chips >= 15) buyDiscount += 1;
+        else chipDelta += 2;
+        break;
+      case "joker-finale-gavel":
+        buyDiscount += view.round >= view.maxRounds ? 2 : 1;
+        break;
+      default:
+        break;
+    }
+  }
+
+  for (const card of view.self.hand) {
+    if (card.kind !== "market") continue;
+    switch (card.defId) {
+      case "market-rose-ledger":
+        buyDiscount += countSuit("hearts") >= 2 ? 2 : 1;
+        break;
+      case "market-diamond-tip":
+        buyDiscount += countSuit("diamonds") >= 2 ? 2 : 1;
+        break;
+      case "market-mirror-polish":
+        buyDiscount += 2;
+        break;
+      case "market-gilded-jack":
+        buyDiscount += highCards >= 2 ? 3 : 2;
+        if (highCards >= 2) chipDelta += 2;
+        break;
+      case "market-night-velvet-seven":
+        buyDiscount += 2;
+        break;
+      case "market-midnight-ledger":
+        buyDiscount += 2;
+        if (countSuit("spades") >= 2) chipDelta += 2;
+        break;
+      case "market-club-dealer":
+        buyDiscount += 2;
+        chipDelta += 1;
+        break;
+      case "market-green-velvet-knave":
+        buyDiscount += 3;
+        if (countSuit("clubs") >= 2) chipDelta += 2;
+        break;
+      default:
+        break;
+    }
+  }
+
+  return { buyDiscount, chipDelta };
 }
 
 let uiNotificationSeq = 0;
@@ -989,6 +1080,19 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
 
   const isMarketShopping = view.phase === "MARKET" && isMyTurn;
   const wildMarketDiscount = getWildMarketDiscount(view.activeWildCard?.id);
+  const marketCheckout = getMarketCheckoutPreview(view);
+  const affordableChips = isMarketShopping
+    ? Math.max(0, view.self.chips + marketCheckout.chipDelta)
+    : view.self.chips;
+  const marketDiscountTags: string[] = [];
+  if (isMarketShopping && marketCheckout.buyDiscount > 0) marketDiscountTags.push("含购牌折扣");
+  if (isMarketShopping && wildMarketDiscount > 0) {
+    marketDiscountTags.push("含特殊回合折扣");
+  }
+  const marketDiscountTag =
+    marketDiscountTags.length > 0 ? `（${marketDiscountTags.join("、")}）` : "";
+  const showMarketPriceNote =
+    isMarketShopping && (view.self.marketSubsidy > 0 || marketDiscountTag.length > 0);
   const isSelfAllIn =
     view.self.chips <= 0 &&
     !view.self.folded &&
@@ -1003,14 +1107,24 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     if (view.self.marketSubsidy > 0) {
       discountNotes.push(`🎁 落败补贴 -${view.self.marketSubsidy}₵`);
     }
+    if (marketCheckout.buyDiscount > 0) {
+      discountNotes.push(`🃏 小丑/手牌购牌折扣 -${marketCheckout.buyDiscount}₵`);
+    }
     if (wildMarketDiscount > 0) {
       discountNotes.push(
         `🔥 特殊回合「${view.activeWildCard?.name ?? ""}」额外 -${wildMarketDiscount}₵（含特殊回合折扣）`,
       );
     }
+    const subtitleParts: string[] = [];
+    if (discountNotes.length > 0) {
+      subtitleParts.push(`${discountNotes.join(" + ")}，已计入下方实付价`);
+    }
+    if (marketCheckout.chipDelta > 0) {
+      subtitleParts.push(`💰 购牌返利 +${marketCheckout.chipDelta}₵，已计入可负担判断`);
+    }
     marketSubtitle =
-      discountNotes.length > 0
-        ? `${discountNotes.join(" + ")}，已计入下方实付价（可与小丑折扣叠加）；点击可负担卡牌购买`
+      subtitleParts.length > 0
+        ? `${subtitleParts.join("；")}；点击可负担卡牌购买`
         : "点击任意可负担的市场牌或小丑牌直接购买；可随时先收起查看桌面";
   }
 
@@ -2060,9 +2174,10 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                           baseCost,
                           view.self.marketSubsidy,
                           wildMarketDiscount,
+                          marketCheckout.buyDiscount,
                         )
                       : baseCost;
-                    const affordable = effectiveCost <= view.self.chips;
+                    const affordable = effectiveCost <= affordableChips;
                     const canBuy = isMarketShopping && affordable;
                     return (
                       <div key={card.instanceId} className="relative flex flex-col items-center">
@@ -2089,14 +2204,12 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             }
                           />
                         </div>
-                        {isMarketShopping &&
-                          (view.self.marketSubsidy > 0 || wildMarketDiscount > 0) && (
-                            <span className="mt-1 max-w-[160px] text-center text-[10px] leading-tight text-[#7ae6c8]">
-                              {view.self.marketSubsidy > 0 ? "补贴价" : "实付"} {effectiveCost}₵
-                              {wildMarketDiscount > 0 ? "（含特殊回合折扣）" : ""} · 原价 {baseCost}
-                              ₵
-                            </span>
-                          )}
+                        {showMarketPriceNote && (
+                          <span className="mt-1 max-w-[160px] text-center text-[10px] leading-tight text-[#7ae6c8]">
+                            {view.self.marketSubsidy > 0 ? "补贴价" : "实付"} {effectiveCost}₵
+                            {marketDiscountTag} · 原价 {baseCost}₵
+                          </span>
+                        )}
                         {!affordable && isMarketShopping && (
                           <span className="mt-0.5 text-[10px] text-[#e69a9a]">筹码不足</span>
                         )}
@@ -2116,9 +2229,10 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                           baseCost,
                           view.self.marketSubsidy,
                           wildMarketDiscount,
+                          marketCheckout.buyDiscount,
                         )
                       : baseCost;
-                    const affordable = effectiveCost <= view.self.chips;
+                    const affordable = effectiveCost <= affordableChips;
                     const canBuy = isMarketShopping && affordable;
                     return (
                       <div key={joker.instanceId} className="relative flex flex-col items-center">
@@ -2144,14 +2258,12 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                             }
                           />
                         </div>
-                        {isMarketShopping &&
-                          (view.self.marketSubsidy > 0 || wildMarketDiscount > 0) && (
-                            <span className="mt-1 max-w-[160px] text-center text-[10px] leading-tight text-[#7ae6c8]">
-                              {view.self.marketSubsidy > 0 ? "补贴价" : "实付"} {effectiveCost}₵
-                              {wildMarketDiscount > 0 ? "（含特殊回合折扣）" : ""} · 原价 {baseCost}
-                              ₵
-                            </span>
-                          )}
+                        {showMarketPriceNote && (
+                          <span className="mt-1 max-w-[160px] text-center text-[10px] leading-tight text-[#7ae6c8]">
+                            {view.self.marketSubsidy > 0 ? "补贴价" : "实付"} {effectiveCost}₵
+                            {marketDiscountTag} · 原价 {baseCost}₵
+                          </span>
+                        )}
                         {!affordable && isMarketShopping && (
                           <span className="mt-0.5 text-[10px] text-[#e69a9a]">筹码不足</span>
                         )}
