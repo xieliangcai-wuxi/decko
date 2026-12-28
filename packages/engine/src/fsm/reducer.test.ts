@@ -253,7 +253,7 @@ function finishHoldemBurnPhase(state: EngineState): EngineState {
     guard += 1;
     if (guard > 16) throw new Error("Hold'em BURN phase did not terminate");
     const actor = activePlayer(current);
-    if (actor.hand.length > 2) {
+    if (actor.hand.length > 4) {
       const card = actor.hand[actor.hand.length - 1] ?? actor.hand[0];
       if (card === undefined) throw new Error("Expected a card to discard during BURN");
       current = reduceEngineAction(
@@ -2074,12 +2074,12 @@ describe("Hold'em all-in and deck recycling edges", () => {
     state = flopCall.nextState;
     expect(state.phase).toBe("BETTING");
     expect(state.bettingStreet).toBe("RIVER");
-    expect(state.communityCards).toHaveLength(5);
+    expect(state.communityCards).toHaveLength(3);
     expect(state.activePlayerId).toBe(actor.playerId);
     expect(flopCall.events).toContainEqual({
       type: "COMMUNITY_DEALT",
       street: "RIVER",
-      count: 2,
+      count: 1,
     });
     expect(
       state.players.find((player) => player.playerId === state.activePlayerId)?.chips,
@@ -2094,7 +2094,7 @@ describe("Hold'em all-in and deck recycling edges", () => {
     expect(riverCall.nextState.phase).toBe("SHOWDOWN");
     expect(riverCall.nextState.showdown?.entries).toHaveLength(3);
     expect(
-      riverCall.nextState.showdown?.entries.every((entry) => entry.revealedHand.length === 2),
+      riverCall.nextState.showdown?.entries.every((entry) => entry.revealedHand.length === 4),
     ).toBe(true);
   });
 
@@ -2201,7 +2201,7 @@ describe("Hold'em DLC", () => {
     );
   });
 
-  it("deals 10-card 2-to-6 starting decks, draws three hole cards and reveals a three-card flop", () => {
+  it("deals 14-card 2-to-8 starting decks, draws five hole cards and reveals a two-card flop", () => {
     const result = reduceEngineAction(
       holdemLobbyWith(4, 2025),
       HOST_ID,
@@ -2215,8 +2215,8 @@ describe("Hold'em DLC", () => {
     expect(state.round).toBe(1);
     expect(state.pot).toBe(12);
     expect(state.activePlayerId).toBe("p1");
-    expect(state.communityCards).toHaveLength(3);
-    expect(state.communityDeck).toHaveLength(33);
+    expect(state.communityCards).toHaveLength(2);
+    expect(state.communityDeck).toHaveLength(34);
     const community = [...(state.communityCards ?? []), ...(state.communityDeck ?? [])];
     expect(community).toHaveLength(36);
     expect(new Set(community.map((card) => card.instanceId)).size).toBe(36);
@@ -2224,32 +2224,32 @@ describe("Hold'em DLC", () => {
     expect(result.events).toContainEqual({
       type: "COMMUNITY_DEALT",
       street: "FLOP",
-      count: 3,
+      count: 2,
     });
     let dealtEvents = 0;
-    let allDealtThree = true;
+    let allDealtFive = true;
     for (const event of result.events) {
       if (event.type !== "CARD_DEALT") continue;
       dealtEvents += 1;
-      if (event.count !== 3) allDealtThree = false;
+      if (event.count !== 5) allDealtFive = false;
     }
     expect(dealtEvents).toBe(4);
-    expect(allDealtThree).toBe(true);
+    expect(allDealtFive).toBe(true);
     for (const player of state.players) {
-      expect(player.hand).toHaveLength(3);
-      expect(player.deck).toHaveLength(7);
+      expect(player.hand).toHaveLength(5);
+      expect(player.deck).toHaveLength(9);
       expect(player.discard).toEqual([]);
       expect(player.burnedCards).toEqual([]);
       const cards = [...player.hand, ...player.deck];
-      expect(cards).toHaveLength(10);
-      expect(new Set(cards.map((card) => card.instanceId)).size).toBe(10);
+      expect(cards).toHaveLength(14);
+      expect(new Set(cards.map((card) => card.instanceId)).size).toBe(14);
       expect(cards.every((card) => card.kind === "starting")).toBe(true);
-      expect(cards.every((card) => card.rank >= 2 && card.rank <= 6)).toBe(true);
+      expect(cards.every((card) => card.rank >= 2 && card.rank <= 8)).toBe(true);
     }
     expect(sumChips(state) + state.pot).toBe(84);
   });
 
-  it("forces each player to burn or discard down to two cards during Hold'em BURN", () => {
+  it("forces each player to burn or discard down to four cards during Hold'em BURN", () => {
     let state = startedHoldemGame(3, 303);
     const rng = createSeededRng(19);
     const first = activePlayer(state);
@@ -2271,7 +2271,7 @@ describe("Hold'em DLC", () => {
       expect(error).toBeInstanceOf(EngineError);
       expect((error as EngineError).code).toBe("MUST_REDUCE_HAND");
       expect((error as EngineError).message).toBe(
-        "德州模式下必须烧毁或弃置 1 张底牌，保留 2 张底牌。",
+        "德州模式下必须烧毁或弃置 1 张底牌，保留 4 张底牌。",
       );
     }
 
@@ -2283,7 +2283,7 @@ describe("Hold'em DLC", () => {
     );
     state = burnResult.nextState;
     const afterBurn = playerById(state, firstId);
-    expect(afterBurn.hand).toHaveLength(2);
+    expect(afterBurn.hand).toHaveLength(4);
     expect(afterBurn.hand.some((card) => card.instanceId === burnCard.instanceId)).toBe(false);
     expect(afterBurn.burnedCards?.map((card) => card.instanceId)).toEqual([burnCard.instanceId]);
     expect(afterBurn.discard.some((card) => card.instanceId === burnCard.instanceId)).toBe(false);
@@ -2317,7 +2317,7 @@ describe("Hold'em DLC", () => {
     );
     state = discardResult.nextState;
     const afterDiscard = playerById(state, second.playerId);
-    expect(afterDiscard.hand).toHaveLength(2);
+    expect(afterDiscard.hand).toHaveLength(4);
     expect(afterDiscard.discard.map((card) => card.instanceId)).toContain(discardCard.instanceId);
     expect(afterDiscard.burnedCards?.length ?? 0).toBe(secondBurnedBefore);
     expect(afterDiscard.deck).toHaveLength(secondDeckBefore);
@@ -2343,16 +2343,16 @@ describe("Hold'em DLC", () => {
     expect(state.phase).toBe("BETTING");
     expect(state.bettingStreet).toBe("FLOP");
     expect(state.activePlayerId).toBe("p1");
-    expect(state.players.every((player) => player.hand.length === 2)).toBe(true);
+    expect(state.players.every((player) => player.hand.length === 4)).toBe(true);
   });
 
-  it("allows SKIP_BURN when a player already holds only two cards", () => {
+  it("allows SKIP_BURN when a player already holds only four cards", () => {
     const state = startedHoldemGame(2, 304);
     const actor = activePlayer(state);
     const trimmed: EngineState = {
       ...state,
       players: state.players.map((player) =>
-        player.playerId === actor.playerId ? { ...player, hand: player.hand.slice(0, 2) } : player,
+        player.playerId === actor.playerId ? { ...player, hand: player.hand.slice(0, 4) } : player,
       ),
     };
     const result = reduceEngineAction(
@@ -2363,7 +2363,7 @@ describe("Hold'em DLC", () => {
     );
     expect(result.nextState.phase).toBe("BURN");
     expect(result.nextState.activePlayerId).not.toBe(actor.playerId);
-    expect(playerById(result.nextState, actor.playerId).hand).toHaveLength(2);
+    expect(playerById(result.nextState, actor.playerId).hand).toHaveLength(4);
     expect(
       result.events.some(
         (event) => event.type === "CARD_BURNED" || event.type === "CARD_DISCARDED",
@@ -2371,12 +2371,12 @@ describe("Hold'em DLC", () => {
     ).toBe(false);
   });
 
-  it("transitions from FLOP to RIVER after matched bets, reveals two cards and restarts action", () => {
+  it("transitions from FLOP to RIVER after matched bets, reveals one card and restarts action", () => {
     let state = finishHoldemBurnPhase(startedHoldemGame(3, 404));
     const rng = createSeededRng(77);
     expect(state.phase).toBe("BETTING");
     expect(state.bettingStreet).toBe("FLOP");
-    expect(state.communityCards).toHaveLength(3);
+    expect(state.communityCards).toHaveLength(2);
     const flop = (state.communityCards ?? []).map((card) => card.instanceId);
     const firstToAct = state.activePlayerId;
     expect(firstToAct).not.toBeNull();
@@ -2389,7 +2389,7 @@ describe("Hold'em DLC", () => {
       if (step < 2) {
         expect(state.phase).toBe("BETTING");
         expect(state.bettingStreet).toBe("FLOP");
-        expect(state.communityCards).toHaveLength(3);
+        expect(state.communityCards).toHaveLength(2);
       } else {
         riverEvents = result.events;
       }
@@ -2397,17 +2397,17 @@ describe("Hold'em DLC", () => {
 
     expect(state.phase).toBe("BETTING");
     expect(state.bettingStreet).toBe("RIVER");
-    expect(state.communityCards).toHaveLength(5);
-    expect(state.communityDeck).toHaveLength(31);
+    expect(state.communityCards).toHaveLength(3);
+    expect(state.communityDeck).toHaveLength(33);
     expect(state.highestBet).toBe(0);
     expect(state.players.every((player) => player.currentBet === 0)).toBe(true);
     expect(state.activePlayerId).toBe(firstToAct);
     expect(riverEvents).toContainEqual({
       type: "COMMUNITY_DEALT",
       street: "RIVER",
-      count: 2,
+      count: 1,
     });
-    expect((state.communityCards ?? []).slice(0, 3).map((card) => card.instanceId)).toEqual(flop);
+    expect((state.communityCards ?? []).slice(0, 2).map((card) => card.instanceId)).toEqual(flop);
     expect((state.communityCards ?? []).every((card) => card.rank >= 2 && card.rank <= 10)).toBe(
       true,
     );
@@ -2435,11 +2435,13 @@ describe("Hold'em DLC", () => {
     const summary = state.showdown;
     if (summary === null || summary === undefined) throw new Error("Expected a showdown summary");
     expect(summary.entries).toHaveLength(3);
+    expect(state.communityCards).toHaveLength(3);
     for (const entry of summary.entries) {
       const player = playerById(state, entry.playerId);
       expect(entry.handCategoryName).toBe(
         evaluateHand([...player.hand, ...(state.communityCards ?? [])]).categoryName,
       );
+      expect(entry.revealedHand).toHaveLength(4);
       expect(entry.revealedHand).toEqual(player.hand);
     }
   });
@@ -2463,22 +2465,33 @@ describe("Hold'em DLC", () => {
     );
     state = secondFold.nextState;
     expect(state.phase).toBe("SHOWDOWN");
-    expect(state.communityCards).toHaveLength(3);
-    expect(state.communityDeck).toHaveLength(33);
+    expect(state.communityCards).toHaveLength(2);
+    expect(state.communityDeck).toHaveLength(34);
     expect(secondFold.events.some((event) => event.type === "COMMUNITY_DEALT")).toBe(false);
     expect(state.showdown?.wonByFold).toBe(true);
     expect(state.showdown?.entries).toHaveLength(1);
+    expect(state.showdown?.entries.every((entry) => entry.revealedHand.length === 4)).toBe(true);
   });
 
   it("evaluates the best five of all seven cards at showdown", () => {
     let state = finishHoldemBurnPhase(startedHoldemGame(2, 505));
     const rng = createSeededRng(3);
-    const flop = [makeCard(10, "hearts"), makeCard(11, "hearts"), makeCard(12, "hearts")];
-    const turnRiver = [makeCard(13, "hearts"), makeCard(2, "clubs")];
+    const flop = [makeCard(10, "hearts"), makeCard(11, "hearts")];
+    const turnRiver = [makeCard(12, "hearts")];
     state.communityCards = flop;
     state.communityDeck = [...turnRiver, ...(state.communityDeck ?? [])];
-    playerById(state, "p1").hand = [makeCard(14, "hearts"), makeCard(3, "spades")];
-    playerById(state, "host").hand = [makeCard(9, "hearts"), makeCard(9, "spades")];
+    playerById(state, "p1").hand = [
+      makeCard(13, "hearts"),
+      makeCard(14, "hearts"),
+      makeCard(2, "spades"),
+      makeCard(3, "spades"),
+    ];
+    playerById(state, "host").hand = [
+      makeCard(9, "hearts"),
+      makeCard(9, "spades"),
+      makeCard(2, "clubs"),
+      makeCard(3, "clubs"),
+    ];
 
     for (let step = 0; step < 2; step += 1) {
       state = reduceEngineAction(
@@ -2493,8 +2506,6 @@ describe("Hold'em DLC", () => {
       [10, "hearts"],
       [11, "hearts"],
       [12, "hearts"],
-      [13, "hearts"],
-      [2, "clubs"],
     ]);
     for (let step = 0; step < 2; step += 1) {
       state = reduceEngineAction(
@@ -2512,6 +2523,9 @@ describe("Hold'em DLC", () => {
     const community = state.communityCards ?? [];
     const hero = playerById(state, "p1");
     const villain = playerById(state, "host");
+    expect(hero.hand).toHaveLength(4);
+    expect(villain.hand).toHaveLength(4);
+    expect(community).toHaveLength(3);
     const heroEntry = summary.entries.find((entry) => entry.playerId === "p1");
     const villainEntry = summary.entries.find((entry) => entry.playerId === "host");
     if (heroEntry === undefined || villainEntry === undefined) {
@@ -2534,12 +2548,14 @@ describe("Hold'em DLC", () => {
   it("lets bots pick the strongest discard and burn or discard it by card kind", () => {
     const state = startedHoldemGame(2, 606);
     const actor = activePlayer(state);
-    const community = [makeCard(10, "hearts"), makeCard(11, "hearts"), makeCard(12, "hearts")];
+    const community = [makeCard(10, "hearts"), makeCard(2, "diamonds")];
     const ace = makeCard(14, "hearts");
     const king = makeCard(13, "hearts");
+    const queen = makeCard(12, "hearts");
+    const jack = makeCard(11, "hearts");
     const low = makeCard(2, "clubs");
     state.communityCards = community;
-    actor.hand = [ace, king, low];
+    actor.hand = [ace, king, queen, jack, low];
     const rng = createSeededRng(1);
     expect(chooseBotIntent(state, actor.playerId, rng)).toEqual({
       type: "BURN_CARD",
@@ -2553,7 +2569,7 @@ describe("Hold'em DLC", () => {
       suit: "clubs",
       kind: "market",
     };
-    actor.hand = [ace, king, marketCard];
+    actor.hand = [ace, king, queen, jack, marketCard];
     expect(chooseBotIntent(state, actor.playerId, rng)).toEqual({
       type: "DISCARD_CARD",
       cardInstanceId: marketCard.instanceId,
@@ -2563,14 +2579,13 @@ describe("Hold'em DLC", () => {
   it("lets bots use hole cards plus community cards for betting decisions", () => {
     const state = finishHoldemBurnPhase(startedHoldemGame(2, 607));
     const actor = activePlayer(state);
-    const community = [
-      makeCard(2, "hearts"),
-      makeCard(2, "spades"),
-      makeCard(4, "clubs"),
+    const community = [makeCard(2, "hearts"), makeCard(4, "clubs"), makeCard(4, "hearts")];
+    actor.hand = [
+      makeCard(2, "clubs"),
       makeCard(4, "diamonds"),
-      makeCard(9, "hearts"),
+      makeCard(5, "clubs"),
+      makeCard(6, "diamonds"),
     ];
-    actor.hand = [makeCard(2, "clubs"), makeCard(3, "diamonds")];
     state.communityCards = community;
     state.bettingStreet = "RIVER";
     state.highestBet = 10;
@@ -2610,13 +2625,21 @@ describe("Hold'em DLC", () => {
     for (const event of first.events) {
       if (event.type !== "COMMUNITY_DEALT") continue;
       if (event.street === "FLOP") {
-        expect(event.count).toBe(3);
+        expect(event.count).toBe(2);
         flopEvents += 1;
       } else {
-        expect(event.count).toBe(2);
+        expect(event.count).toBe(1);
       }
     }
     expect(flopEvents).toBe(12);
+    let cardDealtEvents = 0;
+    for (const event of first.events) {
+      if (event.type !== "CARD_DEALT") continue;
+      cardDealtEvents += 1;
+      expect(event.count).toBeGreaterThanOrEqual(4);
+      expect(event.count).toBeLessThanOrEqual(5);
+    }
+    expect(cardDealtEvents).toBe(48);
 
     expect(second.steps).toBe(first.steps);
     expect(second.intents).toEqual(first.intents);

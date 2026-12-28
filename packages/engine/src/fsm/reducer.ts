@@ -29,10 +29,10 @@ const DEFAULT_SEED = 1;
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 5;
 const STARTING_HAND_SIZE = 5;
-const HOLDEM_HOLE_CARD_COUNT = 3;
-const HOLDEM_KEEP_CARD_COUNT = 2;
-const HOLDEM_FLOP_CARD_COUNT = 3;
-const HOLDEM_RIVER_CARD_COUNT = 2;
+const HOLDEM_HOLE_CARD_COUNT = 5;
+const HOLDEM_KEEP_CARD_COUNT = 4;
+const HOLDEM_FLOP_CARD_COUNT = 2;
+const HOLDEM_RIVER_CARD_COUNT = 1;
 const MARKET_ROW_SIZE = 4;
 const JOKER_ROW_SIZE = 3;
 const LOAN_AMOUNT = 15;
@@ -750,7 +750,7 @@ function handleDiscardCard(
 function handleSkipBurn(state: DraftState, actorId: string, events: DomainEvent[]): void {
   const player = requireActivePlayer(state, actorId, "BURN");
   if (isHoldemDlc(state) && player.hand.length > HOLDEM_KEEP_CARD_COUNT) {
-    throw new EngineError("MUST_REDUCE_HAND", "德州模式下必须烧毁或弃置 1 张底牌，保留 2 张底牌。");
+    throw new EngineError("MUST_REDUCE_HAND", "德州模式下必须烧毁或弃置 1 张底牌，保留 4 张底牌。");
   }
   if (isBurnDecisionDone(state, actorId)) {
     throw new EngineError(

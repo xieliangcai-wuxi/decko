@@ -1,5 +1,6 @@
 import type { CardInstance } from "@decko/shared";
 import { describe, expect, it } from "vitest";
+import { createStartingDeck } from "../cards/catalog";
 import { evaluateHand } from "../eval/evaluator";
 import { createSeededRng } from "../rng/prng";
 import {
@@ -35,31 +36,46 @@ function countBy<T>(items: readonly T[], key: (item: T) => string): Record<strin
   return counts;
 }
 
+function combinations<T>(items: readonly T[], size: number): T[][] {
+  if (size === 0) return [[]];
+  if (items.length < size) return [];
+  const [first, ...rest] = items;
+  if (first === undefined) return [];
+  return [
+    ...combinations(rest, size - 1).map((combination) => [first, ...combination]),
+    ...combinations(rest, size),
+  ];
+}
+
 describe("holdem DLC", () => {
   it("disables the Holdem DLC in the default room config", () => {
     expect(DEFAULT_ROOM_CONFIG).toEqual({ holdemDlc: false });
   });
 
-  it("creates ten starting cards with paired ranks and a 3/3/2/2 suit spread", () => {
+  it("creates the original fourteen-card 2-to-8 starting deck with the same suit spread", () => {
     const deck = createHoldemStartingDeck("player-1");
+    const originalDeck = createStartingDeck("player-1");
 
-    expect(deck).toHaveLength(10);
+    expect(deck).toHaveLength(14);
+    expect(deck).toEqual(originalDeck);
     expect(deck.every((card) => card.kind === "starting")).toBe(true);
-    expect(new Set(deck.map((card) => card.instanceId)).size).toBe(10);
+    expect(new Set(deck.map((card) => card.instanceId)).size).toBe(14);
     expect(countBy(deck, (card) => String(card.rank))).toEqual({
       "2": 2,
       "3": 2,
       "4": 2,
       "5": 2,
       "6": 2,
+      "7": 2,
+      "8": 2,
     });
     expect(countBy(deck, (card) => card.suit)).toEqual({
-      hearts: 3,
-      diamonds: 3,
-      spades: 2,
-      clubs: 2,
+      hearts: 4,
+      diamonds: 4,
+      spades: 3,
+      clubs: 3,
     });
-    expect(deck.some((card) => card.rank < 2 || card.rank > 6)).toBe(false);
+    expect(deck.some((card) => card.rank < 2 || card.rank > 8)).toBe(false);
     expect(deck.some((card) => card.suit === "wild")).toBe(false);
   });
 
@@ -130,42 +146,52 @@ describe("holdem DLC", () => {
     expect(first).not.toEqual(other);
   });
 
-  it("evaluates Holdem starting cards together with community cards", () => {
-    const startingDeck = createHoldemStartingDeck("player-1");
-    const hand = startingDeck.filter(
-      (card) =>
-        (card.rank === 4 && card.suit === "hearts") || (card.rank === 3 && card.suit === "spades"),
-    );
-    const community = [
+  it("evaluates four hole cards with a two-card flop as best five of six", () => {
+    const hand = [
+      makeCard("hole-4-hearts", 4, "hearts"),
+      makeCard("hole-5-hearts", 5, "hearts"),
+      makeCard("hole-6-hearts", 6, "hearts"),
+      makeCard("hole-7-hearts", 7, "hearts"),
+    ];
+    const flop = [
+      makeCard("community:r1:hearts:8", 8, "hearts"),
       makeCard("community:r1:clubs:2", 2, "clubs"),
-      makeCard("community:r1:spades:5", 5, "spades"),
-      makeCard("community:r1:diamonds:6", 6, "diamonds"),
     ];
 
-    expect(hand).toHaveLength(2);
-    const evaluation = evaluateHandWithCommunity(hand, community);
-    expect(evaluation.categoryName).toBe("Straight");
-    expect(evaluation).toEqual(evaluateHand([...hand, ...community]));
+    expect(hand).toHaveLength(4);
+    expect(flop).toHaveLength(2);
+    const evaluation = evaluateHandWithCommunity(hand, flop);
+    expect(evaluation.categoryName).toBe("Straight Flush");
+    expect(evaluation).toEqual(evaluateHand([...hand, ...flop]));
   });
 
-  it("finds the best category as community cards are added", () => {
+  it("finds the best category with four hole cards and three community cards", () => {
     const hand = [
-      makeCard("hole-2-hearts", 2, "hearts"),
-      makeCard("hole-2-diamonds", 2, "diamonds"),
+      makeCard("hole-10-hearts", 10, "hearts"),
+      makeCard("hole-10-diamonds", 10, "diamonds"),
+      makeCard("hole-2-clubs", 2, "clubs"),
+      makeCard("hole-3-clubs", 3, "clubs"),
     ];
     const flop = [
       makeCard("community:r1:hearts:9", 9, "hearts"),
       makeCard("community:r1:clubs:9", 9, "clubs"),
-      makeCard("community:r1:spades:10", 10, "spades"),
     ];
-    const river = [
-      ...flop,
-      makeCard("community:r1:clubs:2", 2, "clubs"),
-      makeCard("community:r1:diamonds:10", 10, "diamonds"),
-    ];
+    const river = [...flop, makeCard("community:r1:spades:10", 10, "spades")];
 
+    expect(hand).toHaveLength(4);
+    expect(flop).toHaveLength(2);
+    expect(river).toHaveLength(3);
     expect(evaluateHandWithCommunity(hand, []).categoryName).toBe("One Pair");
     expect(evaluateHandWithCommunity(hand, flop).categoryName).toBe("Two Pair");
     expect(evaluateHandWithCommunity(hand, river).categoryName).toBe("Full House");
+    expect(evaluateHandWithCommunity(hand, river)).toEqual(evaluateHand([...hand, ...river]));
+
+    const holeIds = new Set(hand.map((card) => card.instanceId));
+    const fiveCardCombinations = combinations([...hand, ...river], 5);
+    expect(fiveCardCombinations).toHaveLength(21);
+    for (const combination of fiveCardCombinations) {
+      const holeCount = combination.filter((card) => holeIds.has(card.instanceId)).length;
+      expect(holeCount).toBeGreaterThanOrEqual(2);
+    }
   });
 });

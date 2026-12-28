@@ -8,6 +8,7 @@ import type {
   ShowdownSummary,
 } from "@decko/shared";
 import { evaluateHand } from "../eval/evaluator.js";
+import { computeHandAdvice } from "../eval/hand-advisor.js";
 import type { EngineState, ServerPlayerState } from "../index";
 
 function cloneCard(card: CardInstance): CardInstance {
@@ -115,6 +116,14 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
   const isShowdownPhase = state.phase === "SHOWDOWN" || state.phase === "GAME_OVER";
   const communityCards = state.communityCards ?? [];
   const handWithCommunity = [...selfPlayer.hand, ...communityCards];
+  const handAdvice = computeHandAdvice({
+    hand: selfPlayer.hand,
+    communityCards,
+    drawPile: selfPlayer.deck,
+    phase: state.phase,
+    bettingStreet: state.bettingStreet ?? "SINGLE",
+    holdemDlc: state.config?.holdemDlc === true,
+  });
   const selfPublicView = toPublicPlayerView(selfPlayer, true);
   const self: PlayerSelfView = {
     ...selfPublicView,
@@ -125,6 +134,7 @@ export function projectPlayerView(state: EngineState, viewerId: string): PlayerV
     currentHandCategoryName: evaluateHandCategoryName(handWithCommunity),
     lastFoldRewards: (selfPlayer.lastFoldRewards ?? []).map(cloneCard),
     marketSubsidy: Math.max(0, Math.trunc(selfPlayer.marketSubsidy ?? 0)),
+    handAdvice,
   };
   const opponents = state.players
     .filter((player) => player.playerId !== viewerId)

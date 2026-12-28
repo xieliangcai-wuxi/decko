@@ -89,6 +89,43 @@ export interface ShowdownSummary {
   wonByFold: boolean;
 }
 
+export interface HandDrawHint {
+  /** Target upgraded hand category name in Chinese, e.g. "同花", "顺子", "葫芦", "四条". */
+  targetCategoryName: string;
+  /** Number of unseen cards (outs) in the relevant pool that achieve at least this category. */
+  outs: number;
+  /** Approximate probability percentage (0-100, rounded to 1 decimal or integer). */
+  probabilityPct: number;
+  /** Short human-readable summary of needed cards, e.g. "红心牌 (7张)" or "5 / 10". */
+  neededSummary: string;
+}
+
+export interface HandDiscardSuggestion {
+  /** Instance ID of the suggested card to burn/discard. */
+  cardInstanceId: string;
+  /** Short label of the card, e.g. "♣2". */
+  cardLabel: string;
+  /** Best category name remaining if this card is dropped. */
+  resultingCategoryName: string;
+  /** Short reason in Chinese, e.g. "保留对子与同花听牌". */
+  reason: string;
+}
+
+export interface HandAdvice {
+  /** Current best evaluated Chinese category name, e.g. "两对". */
+  currentCategoryName: string;
+  /** Strength tier for UI styling. */
+  strengthTier: "weak" | "medium" | "strong" | "monster";
+  /** Short context label, e.g. "4底牌+2公共牌 · 河牌可赌". */
+  contextLabel: string;
+  /** Up to 3 highest-value draw/upgrade opportunities. */
+  draws: HandDrawHint[];
+  /** Optional suggestion during BURN phase for which card to burn/discard. */
+  discardSuggestion?: HandDiscardSuggestion | null;
+  /** Concise 1-sentence tactical hint in Chinese. */
+  tacticalTip: string;
+}
+
 export interface PlayerSelfView extends PlayerPublicView {
   hand: CardInstance[];
   /** Remaining draw pile sorted by rank/suit (NEVER reveals actual draw order). */
@@ -101,6 +138,8 @@ export interface PlayerSelfView extends PlayerPublicView {
   lastFoldRewards: CardInstance[];
   /** Free spending subsidy earned from showdown hand strength for the current MARKET phase. */
   marketSubsidy: number;
+  /** Real-time AI hand & draw advisor computed strictly from player's visible cards + public community cards. */
+  handAdvice?: HandAdvice | null;
 }
 
 export interface PlayerView {

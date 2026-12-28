@@ -92,6 +92,7 @@ export type ViewProjector = (state: EngineState, viewerId: string) => PlayerView
 
 export * from "./rng/prng.js";
 export * from "./eval/evaluator.js";
+export * from "./eval/hand-advisor.js";
 export * from "./projector/projector.js";
 export * from "./hooks/pipeline.js";
 export * from "./cards/catalog.js";

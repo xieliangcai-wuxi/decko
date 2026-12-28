@@ -8,7 +8,7 @@ interface HandProfile {
 }
 
 const MARKET_RESERVE = 2;
-const HOLDEM_KEEP_HAND_SIZE = 2;
+const HOLDEM_KEEP_HAND_SIZE = 4;
 const CALM_CALLER_ID = "joker-calm-caller";
 const AUCTIONEER_ID = "joker-underground-auctioneer";
 const CALM_CALLER_DISCOUNT = 2;

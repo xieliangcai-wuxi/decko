@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { soundEngine } from "../audio/soundEngine";
 import { DeckInspectorModal } from "../components/DeckInspectorModal";
+import { HandAdvisorBar } from "../components/HandAdvisorBar";
 import { HandRankModal } from "../components/HandRankModal";
 import { ManualModal } from "../components/ManualModal";
 import { JokerCard } from "../design-system/JokerCard";
@@ -100,6 +101,12 @@ const HAND_CATEGORY_CN: Record<string, string> = {
 function toChineseHandCategory(raw: string): string {
   return HAND_CATEGORY_CN[raw] ?? raw;
 }
+
+const COMMUNITY_CARD_SLOTS = [
+  { index: 0, key: "flop-1", label: "翻牌 1", pendingHint: "翻牌圈第 1 张翻牌" },
+  { index: 1, key: "flop-2", label: "翻牌 2", pendingHint: "翻牌圈第 2 张翻牌" },
+  { index: 2, key: "river", label: "河牌", pendingHint: "翻牌圈下注结束后将翻开河牌" },
+] as const;
 
 function isHiddenCard(card: CardInstance | HiddenCard): card is HiddenCard {
   return "hidden" in card && card.hidden === true;
@@ -296,6 +303,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
   const [roomInput, setRoomInput] = useState("VELVET-88");
   const [nameInput, setNameInput] = useState("牌手一号");
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [advisorHighlightCardId, setAdvisorHighlightCardId] = useState<string | null>(null);
   const [raiseIncrement, setRaiseIncrement] = useState(2);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
@@ -366,6 +374,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     setActiveTriggerBadges({});
     setHandOrder([]);
     setSelectedCardId(null);
+    setAdvisorHighlightCardId(null);
     setDragCardId(null);
     setDismissedFoldKey(null);
     setPotDelta(null);
@@ -554,13 +563,16 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
     prevStageKeyRef.current = stageKey;
     setSelectedCardId(null);
     setDragCardId(null);
+    setAdvisorHighlightCardId(null);
 
     const isHoldem = view.config.holdemDlc;
     const subtitleMap: Record<PlayerView["phase"], string> = {
       LOBBY: "",
-      DEAL: isHoldem ? "发放 3 张底牌与 3 张公共牌" : "正在发放本轮 5 张手牌",
+      DEAL: isHoldem
+        ? "发放 5 张底牌与翻牌 2 张（翻牌 1、翻牌 2；河牌圈再翻 1 张河牌）"
+        : "正在发放本轮 5 张手牌",
       BURN: isHoldem
-        ? "看着 3 张翻牌，必选 1 张底牌烧毁或弃置（留 2 张底牌）"
+        ? "抽 5 留 4（保留 4 张底牌）：看着翻牌 2 张，必选 1 张底牌烧毁或弃置；河牌圈再翻 1 张河牌"
         : "每位牌手可选择永久烧毁 1 张废牌并补抽 1 张",
       BETTING: isHoldem
         ? `${view.bettingStreet === "FLOP" ? "翻牌圈" : "河牌圈"} · 盲注 ${view.currentBlind}₵，轮流跟注、加注或弃牌`
@@ -913,8 +925,9 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                     </span>
                   </div>
                   <p className="text-[11px] text-[#9eb0a8] mt-0.5 leading-relaxed">
-                    初始 10 张牌库 · 每轮抽 3 留 2 底牌 · 桌面公共牌 3→5 张（Flop 3 张 → River 5
-                    张两街下注）
+                    {
+                      "14张 2–8 初始牌库 / 抽5留4（保留4张底牌）/ 3张公共牌（翻牌2张 + 河牌1张）/ 7选5（天然至少用2张底牌）"
+                    }
                   </p>
                 </div>
                 {isHost && (
@@ -1481,7 +1494,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                   : isMyTurn
                     ? view.phase === "BURN"
                       ? view.config.holdemDlc
-                        ? "👉 德州 3 抽留 2：结合桌面 3 张公共牌，选中 1 张底牌点「永久烧毁」或「普通弃置进弃牌堆」，保留 2 张决胜底牌"
+                        ? "👉 德州 DLC：抽5留4（保留4张底牌）· 先看翻牌2张，河牌圈再翻河牌1张（共3张公共牌）· 选中 1 张底牌点「永久烧毁」或「普通弃置进弃牌堆」，之后 4底牌+3公共牌 7选5（天然至少用2张底牌）"
                         : "👉 轮到你【烧牌】：点击下方 1 张弱牌再点「烧毁选中牌」永久删除并补抽 1 张，或直接点「跳过烧牌」"
                       : view.phase === "BETTING"
                         ? `👉 轮到你【${view.config.holdemDlc ? (view.bettingStreet === "FLOP" ? "翻牌圈下注" : "河牌圈下注") : "下注"}】：当前最高注 ${view.highestBet}₵，可选择「跟注」「加注」或「弃牌（免费盲抽 1 张市场牌）」`
@@ -1519,37 +1532,49 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
               </div>
             )}
 
-            {/* Hold'em DLC Community Cards Board (Flop 3 -> River 5) */}
+            {/* Hold'em DLC Community Cards Board (Flop 2 -> River 3) */}
             {view.config.holdemDlc && view.communityCards.length > 0 && (
               <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-black/30 border border-[#d4af37]/35 px-4 py-3 flex flex-col items-center gap-2">
                 <div className="w-full flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#c7d6cf]">
                   <span className="font-semibold text-[#f5df9c]">
                     {`公共牌区（${
-                      view.communityCards.length >= 5 ? "河牌圈 5/5 已全翻" : "翻牌圈 3/5"
+                      view.communityCards.length >= 3 ? "河牌圈 3/3 已全翻" : "翻牌圈 2/3"
                     }）`}
                   </span>
-                  <span className="text-[#9eb0a8]">2 张底牌 + 5 张公共牌 → 7 选 5 最佳牌型</span>
+                  <span className="text-[#9eb0a8]">
+                    {"3张公共牌（翻牌2张 + 河牌1张）· 4底牌+3公共牌 7选5（天然至少用2张底牌）"}
+                  </span>
                 </div>
-                <div className="flex items-center justify-center gap-2.5 flex-wrap">
-                  {view.communityCards.map((card) => (
-                    <PlayingCard
-                      key={card.instanceId}
-                      rank={card.rank}
-                      suit={card.suit}
-                      kind={card.kind}
-                      size="sm"
-                    />
-                  ))}
-                  {view.communityCards.length < 5 &&
-                    Array.from({ length: 5 - view.communityCards.length }).map((_, idx) => (
-                      <div
-                        key={`pending-river-${idx + view.communityCards.length}`}
-                        className="opacity-55"
-                        title="翻牌圈下注结束后将翻开河牌"
-                      >
-                        <PlayingCard rank={2} suit="spades" size="sm" faceDown />
+                <div className="flex items-start justify-center gap-3 flex-wrap">
+                  {COMMUNITY_CARD_SLOTS.map((slot) => {
+                    const card = view.communityCards[slot.index];
+                    return (
+                      <div key={slot.key} className="flex flex-col items-center gap-1">
+                        <span
+                          className={[
+                            "px-2 py-0.5 rounded-full border text-[10px] font-semibold tracking-wide",
+                            card
+                              ? "border-[#d4af37]/55 bg-[#d4af37]/15 text-[#ffe27a]"
+                              : "border-white/10 bg-black/20 text-[#8fa69c]",
+                          ].join(" ")}
+                        >
+                          {slot.label}
+                        </span>
+                        {card ? (
+                          <PlayingCard
+                            rank={card.rank}
+                            suit={card.suit}
+                            kind={card.kind}
+                            size="sm"
+                          />
+                        ) : (
+                          <div className="opacity-55" title={slot.pendingHint}>
+                            <PlayingCard rank={2} suit="spades" size="sm" faceDown />
+                          </div>
+                        )}
                       </div>
-                    ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1618,7 +1643,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                         摊牌公共牌 · {view.communityCards.length} 张
                       </span>
                       <span className="text-[#9eb0a8]">
-                        每位玩家用 2 张底牌 + 公共牌，合计选最佳 5 张定牌型
+                        {"每位玩家用 4底牌+3公共牌 7选5 定最佳牌型（天然至少用2张底牌）"}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -1674,7 +1699,8 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                           </span>
                           <span>
                             + 公共牌 {view.communityCards.length} 张 → 合计{" "}
-                            {entry.revealedHand.length + view.communityCards.length} 选 5 最佳牌型
+                            {entry.revealedHand.length + view.communityCards.length} 选
+                            5（天然至少用2张底牌）
                           </span>
                         </div>
                       )}
@@ -1799,6 +1825,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
           {/* Bottom Player Station */}
           <section className="flex flex-col lg:flex-row items-center justify-between gap-5 pb-2">
             <div className="flex-1 flex flex-col items-center">
+              <div className="w-full max-w-2xl mb-2.5">
+                <HandAdvisorBar
+                  advice={view.self.handAdvice}
+                  phase={view.phase}
+                  folded={view.self.folded}
+                  onHighlightCardId={setAdvisorHighlightCardId}
+                />
+              </div>
               {/* Live Best Hand Category Pill */}
               {view.self.currentHandCategoryName && (
                 <div className="mb-1.5 inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-black/40 border border-[#d4af37]/40 text-xs">
@@ -1809,10 +1843,14 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                 </div>
               )}
 
-              <div className="flex items-end justify-center -space-x-2 py-1">
+              <div className="flex items-end justify-center -space-x-2 pt-4 pb-1">
                 {orderedHand.map((card, idx) => {
                   const mid = (orderedHand.length - 1) / 2;
                   const angle = (idx - mid) * 3;
+                  const isAdvisorTarget =
+                    view.phase === "BURN" &&
+                    (card.instanceId === view.self.handAdvice?.discardSuggestion?.cardInstanceId ||
+                      card.instanceId === advisorHighlightCardId);
                   return (
                     <div
                       key={card.instanceId}
@@ -1827,8 +1865,19 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                       }}
                       onDragEnd={() => setDragCardId(null)}
                       style={{ transform: `rotate(${angle}deg)` }}
-                      className="transition-transform duration-200"
+                      className="relative transition-transform duration-200"
                     >
+                      {isAdvisorTarget && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -inset-1 z-30 rounded-xl border-2 border-dashed border-[#ffe27a]/85 shadow-[0_0_16px_rgba(255,214,94,0.32)]"
+                          />
+                          <span className="pointer-events-none absolute -top-4 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#ffe27a]/80 bg-gradient-to-r from-[#a8791b] via-[#ffd75e] to-[#a8791b] px-1.5 py-0.5 text-[9px] font-extrabold leading-none text-[#17130a] shadow-[0_3px_10px_rgba(0,0,0,0.45)]">
+                            AI建议弃/烧
+                          </span>
+                        </>
+                      )}
                       <PlayingCard
                         rank={card.rank}
                         suit={card.suit}
@@ -1916,7 +1965,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                       disabled={!isMyTurn || !selectedCard}
                       title={
                         view.config.holdemDlc
-                          ? "永久删除选中底牌（触发烧牌小丑），保留剩余 2 张底牌"
+                          ? "抽5留4：永久删除选中底牌（触发烧牌小丑），保留 4 张底牌进入 7 选 5"
                           : "永久删除选中手牌并补抽 1 张新牌"
                       }
                       onClick={() => {
@@ -1931,13 +1980,13 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                       className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#7b3118] hover:bg-[#993f20] disabled:opacity-35 border border-[#eb9a52]/45 text-xs font-semibold text-[#ffd8b5] cursor-pointer disabled:cursor-not-allowed"
                     >
                       <Flame className="w-3.5 h-3.5" />
-                      {view.config.holdemDlc ? "永久烧毁 (留2张)" : "烧毁选中牌"}
+                      {view.config.holdemDlc ? "永久烧毁 (留4张)" : "烧毁选中牌"}
                     </button>
                     {view.config.holdemDlc ? (
                       <button
                         type="button"
                         disabled={!isMyTurn || !selectedCard}
-                        title="不永久销毁，将选中底牌放入弃牌堆（洗牌后还能抽到），保留剩余 2 张底牌"
+                        title="抽5留4：不永久销毁，将选中底牌放入弃牌堆（洗牌后还能抽到），保留 4 张底牌进入 7 选 5"
                         onClick={() => {
                           if (selectedCard) {
                             sendIntent({
@@ -1949,7 +1998,7 @@ export function LiveLobbyAndTable({ onOpenShowcase }: { onOpenShowcase: () => vo
                         }}
                         className="py-2.5 px-3 rounded-xl bg-[#25443a] hover:bg-[#2f574b] disabled:opacity-35 border border-[#57c7aa]/40 text-xs font-medium text-[#d8f7ee] cursor-pointer disabled:cursor-not-allowed"
                       >
-                        普通弃置 (留2张)
+                        普通弃置 (留4张)
                       </button>
                     ) : (
                       <button
